@@ -1495,3 +1495,6 @@ body.explaining .explainHover { outline: 1px dashed #7fd0a0; outline-offset: 1px
 .unmetTable td.zoneCell { white-space: normal; min-width: 120px; max-width: 220px; vertical-align: top; }
 .unmetTable td.zoneCell b { display: block; }
 .unmetTable td.zoneCell .spaces { display: block; color: var(--muted); font-size: 0.9em; }
+.unmetTable td.setCell { cursor: context-menu; text-decoration: underline dotted; text-underline-offset: 3px; }
+.unmetTable .was { color: var(--muted); font-weight: normal; font-size: 0.9em; white-space: nowrap; }
+.setpointDialog { min-width: 380px; }

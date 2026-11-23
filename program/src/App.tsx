@@ -82,14 +82,14 @@ import { PlumbingColumn, type PlumbRoom } from "./modules/bem/view/PlumbingSheet
 import { readPlumbCatalogue, compilePlumbing, sheetFromFile as plumbFromFile, isFileWaterHeater, PLUMB_SHELVES, PLUMB_CLASS } from "./modules/bem/core/plumbSheet.js";
 import { readPanels, isPvPanel } from "./modules/bem/core/pvArrays.js";
 import { startPaletteDrag } from "./modules/bem/view/assemblyDrag.js";
-import { compileAssembly, stageAssembly, sanitizeStage, diagramRows, diagramDiff, removeRoom, addRoom, addNode, addEdge, type Assembly, type ZoneAssign, refusedByNode } from "./modules/bem/core/assembly.js";
+import { compileAssembly, compiledZones, patchNode, stageAssembly, sanitizeStage, diagramRows, diagramDiff, removeRoom, addRoom, addNode, addEdge, type Assembly, type ZoneAssign, refusedByNode } from "./modules/bem/core/assembly.js";
 import { readJournal, writeJournal, newestStaged, stagedEmpty, stagedContent, type Staged } from "./modules/bem/core/stageJournal.js";
 import { parseEpSchema, SCHEMA_FILE, IDD_FILE, type EpSchema } from "./modules/bem/core/epSchema.js";
 import { parseIoReferenceIndex, ioRefVersionOf, ioRefIndexUrl, ioRefCacheName, type IoReference } from "./modules/bem/core/ioReference.js";
 import { readCatalogue, type Catalogue } from "./modules/bem/core/epCatalogue.js";
 import { FOCUS, SECTION_LABELS, MAIN_OF, type SystemSection } from "./modules/bem/core/mepFocus.js";
 import { BemResultsPanel, BemRunPanel } from "./modules/bem/view/BemPanels.js";
-import { UnmetHoursFrame, UnmetTimeline, unmetValues, firstUnmetAt, type UnmetAt } from "./modules/bem/view/UnmetHours.js";
+import { UnmetHoursFrame, UnmetTimeline, unmetValues, firstUnmetAt, type UnmetAt, type UnmetBefore } from "./modules/bem/view/UnmetHours.js";
 import { divergenceSpan } from "./modules/bem/core/zoneDivergence.js";
 import { paintRows, LENSES, categorical, type Lens, type Legend } from "./modules/bem/core/bemPaint.js";
 import { sunPosition, sunDirection, northDirection, northAxisFromTrueNorth, fmtHour, dayOfYear, monthDayOf, type SunPosition } from "./core/sun.js";
@@ -849,6 +849,7 @@ export function App(): React.ReactElement {
   const [unmetAt, setUnmetAt] = useState<UnmetAt>({ scale: "month", i: 0 });
   const unmetAtRef = useRef(unmetAt); unmetAtRef.current = unmetAt;
   const [unmetSel, setUnmetSel] = useState<string[]>([]);
+  const [unmetBefore, setUnmetBefore] = useState<UnmetBefore | null>(null);
   useEffect(() => { try { window.localStorage.setItem("bim-run-view", runView); } catch { /* view state only */ } requestAnimationFrame(() => window.dispatchEvent(new Event("resize"))); }, [runView]);
   // "-2" (2026-10-02): the Annual series grew by total use and the utility lines, so an earlier pick does not hide them
   // RUN opens on GRAPHS · ANNUAL (user, 2026-10-12: "Place Graphs - Annual as first offering in Run View") — the lines, scale and parts as left
@@ -2809,6 +2810,38 @@ export function App(): React.ReactElement {
     if (Object.keys(all).length) next.sideApprovals = all; else delete next.sideApprovals;
     setStatus(on ? `${zone} approved to run without ${side} — rebuilding the model` : `${zone}: the approval to run without ${side} taken back`);
     await applyBemLedger(next, []);
+  };
+  /** A ZONE'S THERMOSTAT FROM THE UNMET HOURS TABLE (user, 2026-11-23): written where the ZONES tab types it — the Zone card's fields on the
+   *  saved sheet (and the draft, so the sheet reads no change), else the zone's ruling — applied on its own, then, on "save and run", the
+   *  year run again with the table's totals kept so each row reads what it was */
+  const setZoneSetpoints = async (zone: string, heatC: number | null, coolC: number | null, run: boolean, totals: Map<string, number>): Promise<string | null> => {
+    if (bemRunning || bemBusy) return "the run or rebuild under way to finish";
+    const next: BemLedger = { ...ledgerOf() };
+    const sys = next.systems, zn = bemModelRef.current?.input.zones.map((z) => z.name) ?? [];
+    const card = sys?.assembly ? compiledZones(sys.assembly, zn).zones.find((z) => z.name === zone) : undefined;
+    const patch = (n: import("./modules/bem/core/assembly.js").AsmNode): import("./modules/bem/core/assembly.js").AsmNode => {
+      const f = { ...(n.fields ?? {}) };
+      if (heatC !== null) f.heating_setpoint_c = heatC;
+      if (coolC !== null) f.cooling_setpoint_c = coolC;
+      return { ...n, fields: f };
+    };
+    if (card && sys?.assembly) {
+      const systems: SystemsRuling = { ...sys, assembly: patchNode(sys.assembly, card.id, patch) };
+      next.systems = systems;
+      await saveSystemsDiagram(systems);
+      setSysStage((st) => (st.assembly?.nodes.some((n) => n.id === card.id) ? stageAssembly(st, patchNode(st.assembly, card.id, patch), zn, st.assign) : st));
+    } else {
+      const o = { ...(next.zones?.[zone] ?? {}) };
+      if (heatC !== null) o.heatingSetpointC = heatC;
+      if (coolC !== null) o.coolingSetpointC = coolC;
+      next.zones = { ...(next.zones ?? {}), [zone]: o };
+    }
+    const t = (c: number | null): string => (c === null ? "unchanged" : fmtTemp(c, imperial, 1));
+    setStatus(`${zone}: heating ${t(heatC)} · cooling ${t(coolC)} — rebuilding the model${run ? ", then running the year" : ""}`);
+    await applyBemLedger(next, []);
+    // the dialog closes once saved; the year runs on with RUN's own progress
+    if (run) { if (bemRef.current) setUnmetBefore({ stamp: bemRef.current.stamp, totals }); void runBem(); }
+    return null;
   };
   /** A ZONE NO SYSTEM SERVES, RULED (user, 2026-11-20): from its check row on RUN — applied on its own, as a side approval is */
   const ruleUnserved = async (zone: string, choice: UnservedChoice): Promise<void> => {
@@ -5599,7 +5632,7 @@ export function App(): React.ReactElement {
           {module === "bem" && tab === "bem-run" && runView === "unmet" && (
             <section>
               <h4 title="the hours each conditioned zone's setpoint was not met — a row selects the zone, a month moves the timeline, a double-click drops the hours by degree">RUN · UNMET HOURS{bem ? ` · run ${bem.stamp}` : " · no run yet"}</h4>
-              {bem ? <UnmetHoursFrame bem={bem} imperial={imperial} selected={unmetSel} onSelect={selectUnmetZone} onMonth={(h) => setUnmetAt({ scale: "month", i: h })} /> : <div className="muted">no run yet</div>}
+              {bem ? <UnmetHoursFrame bem={bem} imperial={imperial} selected={unmetSel} onSelect={selectUnmetZone} onMonth={(h) => setUnmetAt({ scale: "month", i: h })} onSetpoints={setZoneSetpoints} busy={bemBusy || bemRunning} before={unmetBefore} /> : <div className="muted">no run yet</div>}
             </section>
           )}
           {module === "bem" && tab === "bem-run" && eff.has("idf") && !graphView && !reportView && runView !== "unmet" && (
