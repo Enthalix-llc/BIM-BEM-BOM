@@ -431,6 +431,8 @@ export interface ResolvedConstruction {
 }
 /** a system as written (2026-09-10) — the row bem.db's `systems` table carries and the SYSTEMS tab reads back */
 export interface IdfSystemOut { id: string; section: SystemSection; kind: string; label: string; source: Source; zones: string[]; objects: number; objectNames: string[];
+  /** each written object's class, beside its name (2026-11-23: the equipment census reads a field's schema through it) */
+  objectClasses: string[];
   fields: Array<{ obj: string; key: string; label: string; value: string; source: Source; units: string | null }>; refused: string[]; note: string }
 /** a projected site file's element as idf.db holds it (the ruled shading set), its triangles in the house frame, Y-up metres */
 export interface ShadingElementIn { expressId: number; file: string; name: string; ifcClass: string; tris: V3[][] }
@@ -1697,20 +1699,20 @@ export function writeIdf(
       return f.value;
     };
     for (const sys of model.systems.list) {
-      const names: string[] = [];
+      const names: string[] = [], classes: string[] = [];
       const fieldsOut: IdfSystemOut["fields"] = [];
       const parts: Array<[string, string]> = [], unnamed: string[] = [];
       for (const o of sys.objects) {
         const n = o.fields[0]?.key === "name" ? name(o.name) : o.name;   // an HVACTemplate:Zone:* object has no Name field: the zone is its key
         emittedName.set(o.name, n);
-        names.push(n);
+        names.push(n); classes.push(o.cls);
         const vals = o.fields.map((f, i) => (i === 0 && f.key === "name" ? n : resolveRef(f)));
         obj(o.cls, ...trimmed(vals, o.minFields));
         const ep = electricParts(o.cls, o.fields[0]?.key === "name" ? n : vals[0]!);
         if (ep) parts.push(...ep); else unnamed.push(`${o.cls} ${o.fields[0]?.key === "name" ? n : vals[0]}`);
         for (const [i, f] of o.fields.entries()) if (vals[i] !== "" && f.key !== "name") fieldsOut.push({ obj: n, key: f.key, label: f.label, value: vals[i]!, source: f.source, units: f.units });
       }
-      report.systems.push({ id: sys.id, section: sys.section, kind: sys.kind, label: sys.label, source: sys.source, zones: sys.zones, objects: sys.objects.length, objectNames: names, fields: fieldsOut, refused: sys.refused, note: sys.note });
+      report.systems.push({ id: sys.id, section: sys.section, kind: sys.kind, label: sys.label, source: sys.source, zones: sys.zones, objects: sys.objects.length, objectNames: names, objectClasses: classes, fields: fieldsOut, refused: sys.refused, note: sys.note });
       sysParts.push({ label: sys.label, zones: sys.zones, parts, unnamed });
     }
     // A ZONE ON REAL ZoneHVAC EQUIPMENT OWNS ITS CONTROL (2026-09-11). An HVACTemplate zone gets its thermostat and its
@@ -1807,7 +1809,7 @@ export function writeIdf(
     if (heaters.some((o) => o.fields.some((f) => f.key === "heater_fuel_type" && f.value === "Propane"))) meter("WaterSystems:Propane");
     // THE WELL PUMP by its own end use (2026-10-03): RUN's Domestic water
     if (allObjs.some((o) => o.cls === "Exterior:FuelEquipment" && o.fields.some((f) => f.key === "end_use_subcategory" && f.value === "Well Pump"))) meter("Well Pump:ExteriorEquipment:Electricity");
-    for (const d of defaultSystemRows(model.systems)) report.systems.push({ ...d, objects: 0, objectNames: [], fields: [], refused: [] });
+    for (const d of defaultSystemRows(model.systems)) report.systems.push({ ...d, objects: 0, objectNames: [], objectClasses: [], fields: [], refused: [] });
   }
   // ── ELECTRICAL › GENERATION — THE PV ARRAYS (user, 2026-10-02): one Generator:PVWatts per panel, on the panel's own top face as a
   //    shading surface (the engine reads its tilt, its azimuth from true north and its shade from it — the schema's note), listed
@@ -1837,7 +1839,7 @@ export function writeIdf(
     const src = [pv.moduleType, pv.arrayType, pv.systemLosses, pv.dcToAc, pv.inverterEfficiency].some((x) => x.source === "user") ? "user" : "file";
     report.systems = report.systems.filter((r) => r.id !== "generation:default");
     report.systems.push({ id: "PV", section: "generation", kind: "Generator:PVWatts", label: `${pv.panels.length} × ${[...new Set(pv.panels.map((p) => p.kind))].join(", ")} · ${(pv.dcW / 1000).toFixed(2)} kW DC`, source: src, zones: [],
-      objects: pv.panels.length * 2 + centreNames.length, objectNames: [...surfaces, ...generators, ...centreNames], fields: [], refused: pv.refused,
+      objects: pv.panels.length * 2 + centreNames.length, objectNames: [...surfaces, ...generators, ...centreNames], objectClasses: [...surfaces.map(() => "Shading:Building:Detailed"), ...generators.map(() => "Generator:PVWatts"), ...centreNames.map(() => "ElectricLoadCenter:Distribution")], fields: [], refused: pv.refused,
       note: pv.centres ? `the ELECTRICAL sheet: ${pv.centres.map((c) => `${c.name} ← ${c.inverter.name} ← ${c.arrays.map((a) => `${a.name} (${a.panels.length})`).join(", ")}`).join(" · ")} · one PVWatts array per panel on its own top face · net metering by the facility meters` : `one PVWatts array per panel on its own top face (tilt, azimuth and shade the engine's) · module ${pv.moduleType.value} (${pv.moduleType.why}) · ${pv.arrayType.value} · losses ${pv.systemLosses.value} · inverter ${pv.inverterEfficiency.value}, DC/AC ${pv.dcToAc.value} · net metering by the facility meters` });
   }
   // ── ELECTRICAL › METERS (user, 2026-10-23: "two meters … so that we can assign zones to each meter (Meter for Apt A and Meter for

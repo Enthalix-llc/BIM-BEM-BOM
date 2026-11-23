@@ -34,6 +34,7 @@ import { flowAtEye, flowFromEye, flowUnit, fmtFlow, fmtWattsPerFlow, L_S_PER_CFM
 import type { IoReference } from "../core/ioReference.js";
 import type { ScheduleProfile, ScheduleRef } from "../core/schedules.js";
 import { QA_RULES } from "../core/systemQa.js";
+import { equipmentNeeds, needsForCard, needsLine, NEED_WORDS, type NeedField } from "../core/equipmentNeeds.js";
 import { bedroomsOfFaces } from "../core/bemGains.js";
 import { UH_PEAK_FIELD, UH_PEAK_TIME_FIELD } from "../core/eplusSql.js";
 import { FLUID_FIELD, FREEZE_TABLE, GLYCOL_WORDS, DOW_MARGIN_K, loopFluidOf, fluidDerate, type Glycol, LOOP_DT_FIELD, LOOP_DT_OPTIONS, SIZING_FLUID_C, loopDtOf, rhoCpOf, type LoopDtSource } from "../core/loopFluid.js";
@@ -473,6 +474,7 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
         return <div className="sysZones"><div className="muted" title={`the saved model's QA rows for this card: ${qaRows.map((r) => `${r.subject} [${r.kind}]`).join(", ")}`}>QA of the saved model: {gaps.length ? <span className="src-warn">{gaps.length} gap{gaps.length === 1 ? "" : "s"}</span> : <span className="ok">sound</span>} <span className="muted">· {qaRows.length} row{qaRows.length === 1 ? "" : "s"}, rules met {checks.filter((c) => c.verdict === "ok").map((c) => c.rule).join(" ") || "—"}</span></div>
           {gaps.map((c, i) => <div key={i} className="src-warn">✗ {c.rule} · {QA_RULES[c.rule]} — {c.text}</div>)}</div>;
       })()}
+      {p.model && <EquipmentNeedsFold node={n} p={p} />}
       {serves && (() => {
         // a component air parent serves the Zones its Air out reaches (its units' zones, compiled); a template kind the ZONES tab's assignment
         const served = units.length ? [...new Set(units.flatMap((u) => u.zones))] : zones;
@@ -561,6 +563,30 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
           skip={new RegExp(`${skip.source}${attachedKeys.size ? `|^(${[...attachedKeys].join("|")})$` : ""}`)} title={n.attached?.length ? "the attached coils set their fields" : undefined} imperial={p.imperial} ioRef={p.ioRef} schedules={p.schedules} availabilityRole={p.availabilityRole} />
       )}
       {!p.schema && <div className="src-warn">Energy+.schema.epJSON is not read — no field can be offered</div>}
+    </div>
+  );
+}
+
+/** WHAT THE CARD STILL NEEDS (user, 2026-11-23: "each system component should be defined … to avoid auto resizing for accuracy"): the
+ *  saved model's performance fields for this card, read back from bem.db's systems rows, by source — autosized (follows the design day),
+ *  stated by the program (the engine's example, a cited default), the engine's own default, typed from a datasheet. A count to bring down
+ *  to the unit installed; folded until opened */
+function EquipmentNeedsFold({ node: n, p }: { node: AsmNode; p: SettingsProps }): React.ReactElement | null {
+  const [open, setOpen] = useState(false);
+  if (!p.model) return null;
+  const c = needsForCard(n.id, classOf(n), p.compiled, equipmentNeeds(p.model.systems, p.schema));
+  if (!c.objects.length) return null;
+  const by = (src: NeedField["source"]): NeedField[] => c.objects.flatMap((o) => o.fields.filter((f) => f.source === src));
+  const list = (fs: NeedField[]): string => [...new Map(fs.map((f) => [`${f.cls}|${f.key}`, f])).values()].map((f) => `${f.cls.split(":").slice(-1)[0]} · ${f.key.replace(/_/g, " ")}${f.key === "curve" ? ` ${f.value}` : ""}`).join("; ");
+  return (
+    <div className="sysZones">
+      <div className="clickable" onClick={() => setOpen((o) => !o)} title="the saved model's performance fields for this card, by where each number comes from — the installed unit's datasheet replaces every one but the typed">
+        {open ? "▾" : "▸"} equipment data: {c.needs ? <span className="src-warn">needs {c.needs}</span> : <span className="ok">every number from a datasheet</span>} <span className="muted">· {needsLine(c.counts)}</span>
+      </div>
+      {open && (["autosize", "stated", "engine-default", "typed"] as const).map((src) => {
+        const fs = by(src);
+        return fs.length ? <div key={src} className={src === "typed" ? srcClass("user") : src === "autosize" ? "src-warn" : "muted"}><b>{src === "engine-default" ? "engine default" : src}</b> ({fs.length}) — {NEED_WORDS[src]}: {list(fs)}</div> : null;
+      })}
     </div>
   );
 }

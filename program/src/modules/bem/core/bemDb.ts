@@ -379,7 +379,7 @@ CREATE TABLE IF NOT EXISTS zones (
 );
 CREATE TABLE IF NOT EXISTS constructions (name TEXT PRIMARY KEY, kind TEXT NOT NULL, layers TEXT NOT NULL, u_w_m2k REAL, u_source TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS schedules (role TEXT PRIMARY KEY, name TEXT NOT NULL, file TEXT NOT NULL, cls TEXT NOT NULL, type_limits TEXT, source TEXT NOT NULL, weekday TEXT, weekend TEXT, blocks INTEGER NOT NULL, in_use INTEGER NOT NULL, note TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS systems (id TEXT PRIMARY KEY, section TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, source TEXT NOT NULL, zones TEXT NOT NULL, objects INTEGER NOT NULL, object_names TEXT NOT NULL, fields TEXT NOT NULL, refused TEXT NOT NULL, note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS systems (id TEXT PRIMARY KEY, section TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, source TEXT NOT NULL, zones TEXT NOT NULL, objects INTEGER NOT NULL, object_names TEXT NOT NULL, fields TEXT NOT NULL, refused TEXT NOT NULL, note TEXT NOT NULL, object_classes TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS system_qa (subject TEXT NOT NULL, kind TEXT NOT NULL, cls TEXT NOT NULL, gaps INTEGER NOT NULL, checks TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS checks (rule TEXT NOT NULL, subject TEXT NOT NULL, verdict TEXT NOT NULL, text TEXT NOT NULL, fix TEXT NOT NULL, data TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS rooms (
@@ -445,6 +445,9 @@ export function openBemDb(SQL: SqlJsStatic, bytes: Uint8Array | null): Database 
   // 2026-11-03: a check's own facts as JSON (a zone-sides row: the sides switched off, those approved, the zone's rooms)
   const kc = (db.exec("PRAGMA table_info(checks)")[0]?.values ?? []).map((r) => String(r[1]));
   if (!kc.includes("data")) db.run("ALTER TABLE checks ADD COLUMN data TEXT NOT NULL DEFAULT ''");
+  // 2026-11-23: each system row's object classes beside its names (the equipment census) — kept OUT of the model's sha
+  const sc = (db.exec("PRAGMA table_info(systems)")[0]?.values ?? []).map((r) => String(r[1]));
+  if (sc.length && !sc.includes("object_classes")) db.run("ALTER TABLE systems ADD COLUMN object_classes TEXT NOT NULL DEFAULT '[]'");
   return db;
 }
 
@@ -561,9 +564,9 @@ function fillModel(
   for (const r of written.rooms) rput.run([r.room, r.zone, r.epName, r.floorM2, r.conditioned ? 1 : 0, r.people.value, r.people.source, r.peopleNote, r.lightsW.value, r.lightsW.source, r.lightsNote, r.equipmentW.value, r.equipmentW.source, JSON.stringify(r.equipment), JSON.stringify(r.schedules)]);
   db.run("COMMIT");
   rput.free();
-  const syput = db.prepare("INSERT OR REPLACE INTO systems VALUES (?,?,?,?,?,?,?,?,?,?,?)");
+  const syput = db.prepare("INSERT OR REPLACE INTO systems (id, section, kind, label, source, zones, objects, object_names, fields, refused, note, object_classes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
   db.run("BEGIN");
-  for (const r of written.systems) syput.run([r.id, r.section, r.kind, r.label, r.source, JSON.stringify(r.zones), r.objects, JSON.stringify(r.objectNames), JSON.stringify(r.fields), JSON.stringify(r.refused), r.note]);
+  for (const r of written.systems) syput.run([r.id, r.section, r.kind, r.label, r.source, JSON.stringify(r.zones), r.objects, JSON.stringify(r.objectNames), JSON.stringify(r.fields), JSON.stringify(r.refused), r.note, JSON.stringify(r.objectClasses ?? [])]);
   db.run("COMMIT");
   syput.free();
   const fput = db.prepare("INSERT OR REPLACE INTO surfaces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
@@ -1010,13 +1013,14 @@ export function queryChecks(db: Database): CheckRow[] {
   });
 }
 /** the systems the model runs on, per subsection, as written (2026-09-10) — the tab reads them back */
-export interface BemSystemRow { id: string; section: SystemSection; kind: string; label: string; source: Source; zones: string[]; objects: number; objectNames: string[]; fields: Array<{ obj: string; key: string; label: string; value: string; source: Source; units: string | null }>; refused: string[]; note: string }
+export interface BemSystemRow { id: string; section: SystemSection; kind: string; label: string; source: Source; zones: string[]; objects: number; objectNames: string[]; objectClasses: string[]; fields: Array<{ obj: string; key: string; label: string; value: string; source: Source; units: string | null }>; refused: string[]; note: string }
 export function querySystems(db: Database): BemSystemRow[] {
   const has = db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='systems'");
   if (!has.length || !has[0]!.values.length) return [];
-  const r = db.exec("SELECT id, section, kind, label, source, zones, objects, object_names, fields, refused, note FROM systems ORDER BY rowid");
+  const hasCls = (db.exec("PRAGMA table_info(systems)")[0]?.values ?? []).some((v) => String(v[1]) === "object_classes");
+  const r = db.exec(`SELECT id, section, kind, label, source, zones, objects, object_names, fields, refused, note, ${hasCls ? "object_classes" : "'[]'"} FROM systems ORDER BY rowid`);
   return (r[0]?.values ?? []).map((v) => ({ id: String(v[0]), section: String(v[1]) as SystemSection, kind: String(v[2]), label: String(v[3]), source: String(v[4]) as Source, zones: JSON.parse(String(v[5])) as string[], objects: Number(v[6]),
-    objectNames: JSON.parse(String(v[7])) as string[], fields: JSON.parse(String(v[8])) as BemSystemRow["fields"], refused: JSON.parse(String(v[9])) as string[], note: String(v[10]) }));
+    objectNames: JSON.parse(String(v[7])) as string[], fields: JSON.parse(String(v[8])) as BemSystemRow["fields"], refused: JSON.parse(String(v[9])) as string[], note: String(v[10]), objectClasses: JSON.parse(String(v[11] ?? "[]")) as string[] }));
 }
 /** the system QA as written (2026-09-12) — the SYSTEMS column reads it back, one row per loop, air loop and zone */
 export function querySystemQa(db: Database): SystemQaRow[] {
