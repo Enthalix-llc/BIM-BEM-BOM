@@ -33,8 +33,8 @@ export function newestStaged(disk: Staged | null | undefined, journal: Staged | 
   return journal.at > disk.at ? journal : disk;
 }
 /** nothing staged in it */
-export const stagedEmpty = (x?: Staged | null): boolean => !x || !(x.constructions || x.ground || x.site || x.schedules || x.holidays !== undefined || x.systems || x.gains);
+export const stagedEmpty = (x?: Staged | null): boolean => !x || !(x.constructions || x.ground || x.site || x.schedules || x.holidays !== undefined || x.systems || x.gains || x.controls);
 /** what the writer compares — the content, never the `at` */
-export const stagedContent = (x?: Staged | null): string => JSON.stringify(x && !stagedEmpty(x) ? { c: x.constructions ?? null, g: x.ground ?? null, s: x.site ?? null, h: x.schedules ?? null, d: x.holidays === undefined ? "-" : x.holidays, y: x.systems ?? null, n: x.gains ?? null } : null);
+export const stagedContent = (x?: Staged | null): string => JSON.stringify(x && !stagedEmpty(x) ? { c: x.constructions ?? null, g: x.ground ?? null, s: x.site ?? null, h: x.schedules ?? null, d: x.holidays === undefined ? "-" : x.holidays, y: x.systems ?? null, n: x.gains ?? null, k: x.controls ?? null } : null);
 /** the sheet's components in a staged record, for a listing */
 export const sheetSize = (s: SystemsRuling | undefined): { components: number; connectors: number } => ({ components: s?.assembly?.nodes.length ?? 0, connectors: s?.assembly?.edges.length ?? 0 });

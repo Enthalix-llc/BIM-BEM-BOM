@@ -12,6 +12,7 @@
 // names, so a field that must name a zone, a thermostat, a system, a zone
 // list or a schedule carries a `ref` for it to resolve.
 
+import type { ControlsResolved } from "./controls.js";
 import { UH_PEAK_VARIABLE } from "./eplusSql.js";
 import type { BemInput } from "./bemInput.js";
 import type { SystemsRuling, HvacRuling, HvacKind, SystemFields, FieldValue } from "./bemDb.js";
@@ -148,6 +149,8 @@ export interface ResolveOpts {
   bedroomMarks?: BedroomMarks;
   /** each zone's floor, its rooms' summed (the gains' rooms, 2026-10-07) — an ERV's rated flow is shared by it */
   zoneFloorM2?: ReadonlyMap<string, number>;
+  /** the CONTROLS tab's approaches as read (controls.ts, 2026-11-30) — an ERV routed by the unit's vote */
+  controls?: ControlsResolved;
 }
 
 /** what the boiler and tower templates leave blank the EXPANSION leaves blank too (measured: a Boiler:HotWater with no fuel type is a
@@ -452,11 +455,17 @@ export function resolveSystems(r: SystemsRuling | undefined, input: BemInput, op
         if (!ervs.some((e) => e.coreId === coreKey(A.oa!))) ervs.push({ coreId: coreKey(A.oa), ratedCfm: cfmR, codeCfm: code62, units: peers.length, areaM2: all,
           codeWords: `ASHRAE 62.2 (ANSI/RESNET/ICC 301-2022): (0.03 cfm/ft² × ${(cfaM2 * FT2).toFixed(0)} ft² + 7.5 cfm × (${bedroomsByName} bedrooms + 1)) over the house's floor, on the ${(all * FT2).toFixed(0)} ft² this ERV serves = ${code62.toFixed(1)} cfm` });
         const zoneM3s: Record<string, number> = {};
-        for (const t of A.terminals) zoneM3s[t.zone] = Number((rated * (all > 0 ? areaOf([t.zone]) / all : share / A.terminals.length)).toPrecision(6));
+        // ERV ROUTING IN FORCE (the CONTROLS tab, 2026-11-30): this unit's share goes through its outdoor-air path while it runs and
+        // into the return-air rooms, at their typed shares, while it is off (controls.ts)
+        const route = opts.controls?.ervRoutes.get(h.id);
+        if (route) for (const [z, f] of Object.entries(route.rooms)) zoneM3s[z] = Number((rated * share * f).toPrecision(6));
+        else for (const t of A.terminals) zoneM3s[t.zone] = Number((rated * (all > 0 ? areaOf([t.zone]) / all : share / A.terminals.length)).toPrecision(6));
         const card = (r.assembly?.nodes ?? []).find((n) => n.id === A.oa!.coreId || (n.kind === "component" && `${n.cls}|${JSON.stringify(n.fields ?? {})}` === coreKey(A.oa!)));
         const cardName = card?.ident || card?.label || undefined;
         A.oa = { ...A.oa, zoneM3s, ...(cardName ? { cardName } : {}), minM3s: Number((rated * share).toPrecision(6)), perAreaM3sM2: Number((rated / Math.max(all, 1e-9)).toPrecision(6)),
-          citation: `a stand-alone ERV in each zone, on its own fans and schedule, the heat pump taking no outdoor or exhaust air — the rated ${cfmR.toFixed(0)} cfm outdoor and exhaust air (its card)${peers.length > 1 ? `, shared by floor area across the ${peers.length} units it feeds — this one ${mine.toFixed(1)} of ${all.toFixed(1)} m², ${(cfmR * share).toFixed(1)} cfm` : ""}` };
+          ...(route ? { switched: true } : {}),
+          citation: route ? `the ERV's ${(cfmR * share).toFixed(0)} cfm through ${h.id}'s outdoor-air path while it runs, into ${Object.entries(route.rooms).map(([z, f]) => `${z} ${(f * 100).toFixed(0)} %`).join(" · ")} while it is off — switched by its vote (CONTROLS › ERV routing)`
+            : `a stand-alone ERV in each zone, on its own fans and schedule, the heat pump taking no outdoor or exhaust air — the rated ${cfmR.toFixed(0)} cfm outdoor and exhaust air (its card)${peers.length > 1 ? `, shared by floor area across the ${peers.length} units it feeds — this one ${mine.toFixed(1)} of ${all.toFixed(1)} m², ${(cfmR * share).toFixed(1)} cfm` : ""}` };
       } else if (A.oa) {
         const qCfmH = 0.03 * cfaM2 * FT2 + 7.5 * (bedroomsByName + 1), perArea = (qCfmH * CFM) / Math.max(cfaM2, 1e-9);
         A.oa = { ...A.oa, perAreaM3sM2: Number(perArea.toPrecision(6)), citation: `Qtot = 0.03 cfm/ft² × ${(cfaM2 * FT2).toFixed(0)} ft² + 7.5 cfm × (${bedroomsByName} bedrooms + 1) = ${qCfmH.toFixed(1)} cfm over ${cfaM2.toFixed(1)} m² — ANSI/RESNET/ICC 301-2022 (ASHRAE 62.2), per floor area on the zones the unit serves` };

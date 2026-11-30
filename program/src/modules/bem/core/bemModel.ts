@@ -9,6 +9,7 @@
 // file's word, a code default the census names, or the user's ruling from
 // the BEM ledger — and the same function builds it for the gate and the app.
 
+import { resolveControls } from "./controls.js";
 import { groundMethodOf } from "./groundCoupling.js";
 import { infilRulingOf } from "./infiltration.js";
 import { resolvePv, resolvePvSheet, isPvPanel, type PvRulingIn } from "./pvArrays.js";
@@ -382,8 +383,14 @@ export function buildModel(rawInput: BemInput, ledger: BemLedger | null, weather
   const transfers = resolveTransfers(ledger?.gains?.transfers, gains.rooms.map((r) => ({ room: r.room, zone: r.zone, conditioned: r.conditioned, people: r.people.count })));
   // THE SYSTEMS (2026-09-10): the rulings per subsection resolved against the engine's schema; a zone's conditioning
   // by the ZONES ledger, else by its name; local exhaust waits on the SCHEDULES ventilation role
+  // THE CONTROLS TAB (2026-11-30): the approaches read against the saved sheet; one that cannot be written is named, never dropped
+  const ctl = resolveControls(ledger?.controls, ledger?.systems);
   const sys = resolveSystems(ledger?.systems, input, { schema, datasets: library?.objects ?? [], conditioned: (z) => ledger?.zones?.[z]?.conditioned ?? isConditioned(z), ventilationScheduled: sched.map.has("ventilation"), bedroomMarks: bedroomMarksOf(ledger?.gains),
-    zoneFloorM2: gains.rooms.reduce((m, r) => m.set(r.zone, (m.get(r.zone) ?? 0) + r.floorM2), new Map<string, number>()) });
+    zoneFloorM2: gains.rooms.reduce((m, r) => m.set(r.zone, (m.get(r.zone) ?? 0) + r.floorM2), new Map<string, number>()), controls: ctl });
+  for (const a of ledger?.controls?.approaches ?? []) {
+    const why = ctl.refused.get(a.id);
+    if (why && a.inForce) sys.unresolved.push(`CONTROLS › ${a.label || a.id}: ${why.join("; ")}`);
+  }
   // the library schedules the systems' fields name by marker (2026-09-14: a schedule dropdown on a component's inputs) — each read into its
   // profile for the writer to emit once; one the library lacks is named as not honoured and the field goes out blank (the engine's default)
   const systemSchedules: Array<{ ref: ScheduleRef; profile: ScheduleProfile }> = [];
@@ -462,6 +469,7 @@ export function buildModel(rawInput: BemInput, ledger: BemLedger | null, weather
     if (g) { groundTempsC = g.monthsC; groundSource = "file"; groundLabel = `the EPW's undisturbed ground at ${depth} m — the IDD cautions against it under a conditioned building`; }
   }
   const site: IdfSiteSettings = {
+    ...(typeof ledger?.reporting?.unmetToleranceC === "number" ? { unmetToleranceC: ledger.reporting.unmetToleranceC } : {}),
     northAxisDeg: r.northAxisDeg,
     timestep: r.timestep ?? CODE_DEFAULTS.timestep,
     shadowCalculation: r.shadowCalculation ?? CODE_DEFAULTS.shadowCalculation,
@@ -492,6 +500,8 @@ export function buildModel(rawInput: BemInput, ledger: BemLedger | null, weather
   // THE METERS (user, 2026-10-23): each Meter card's zones — the writer sums their loads and the units serving them
   const meters = (elecSheet?.meters ?? []).map((m) => ({ name: m.name, zones: m.zones }));
   const settings: BemSetting[] = [
+    ...(typeof ledger?.reporting?.unmetToleranceC === "number" ? [{ key: "unmet_tolerance_c", value: String(ledger.reporting.unmetToleranceC), source: "user" as Source }] : []),
+    ...(ledger?.controls?.approaches ?? []).map((a): BemSetting => ({ key: `control:${a.id}`, value: !a.inForce ? `${a.label || a.id}: not in force` : ctl.notes.get(a.id) ?? `${a.label || a.id}: not written — ${(ctl.refused.get(a.id) ?? []).join("; ")}`, source: "user" })),
     { key: "site_latitude", value: loc ? String(loc.latitude) : "", source: locSrc },
     { key: "site_longitude", value: loc ? String(loc.longitude) : "", source: locSrc },
     { key: "site_elevation_m", value: loc ? String(loc.elevationM) : "", source: locSrc },

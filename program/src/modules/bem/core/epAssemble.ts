@@ -26,7 +26,7 @@ import type { EpSchema } from "./epSchema.js";
 import { rawObject, markerRef, type ResolvedObject, type FieldRef } from "./bemSystems.js";
 import type { Source } from "./bemIdf.js";
 import { sanitizeIdfName } from "./bemIdf.js";
-import { TERMINAL_MIN_FRACTION } from "./assembly.js";
+import { TERMINAL_MIN_FRACTION, FAN_MODE_FIELD } from "./assembly.js";
 import type { LoopFluid } from "./loopFluid.js";
 import type { WahpFit, FittedCurve } from "./equipmentFit.js";
 import type { PumpRecord, ErvRecord } from "./equipmentRecord.js";
@@ -410,7 +410,8 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
   const waterBranches: GenPlantLoop["demand"] = [];
   // with an outdoor-air system ahead of it the unit takes MIXED air; without one the loop's supply inlet is the unit's own inlet
   // a RATED ERV (2026-10-07) is its own unit in each zone — the heat pump then takes no outdoor or exhaust air at all
-  const ervs = A.oa?.zoneM3s, throughUnit = !!A.oa && !ervs;
+  // ERV ROUTING IN FORCE (the CONTROLS tab, 2026-11-30): both — the outdoor-air path while the unit runs, the rooms' ERVs while it is off
+  const ervs = A.oa?.zoneM3s, switched = !!A.oa?.switched && !!ervs, throughUnit = !!A.oa && (!ervs || switched);
   const parentIn = throughUnit ? nodes.mixedAir(id) : nodes.airSupplyIn(id);
   if (!A.terminals.length) refused.push(`${A.id} has no air terminal — it reaches no zone`);
   const waterCoil = (cls: string): boolean => /WaterToAirHeatPump/.test(cls);
@@ -533,7 +534,10 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
     ...(U ? { supply_air_flow_rate: sig(Math.max(U.supply.coolingM3s, U.supply.heatingM3s)), cooling_supply_air_flow_rate: sig(U.supply.coolingM3s),
       heating_supply_air_flow_rate: sig(U.supply.heatingM3s), no_load_supply_air_flow_rate: sig(U.supply.noLoadM3s) } : {}),
   };
-  const parent = objectOf(schema, A.parent, id, A.fields, parentGiven);
+  // under SetPoint the UnitarySystem does not read the blower's operating mode (its IDD note) — not written, so the IDF does not
+  // claim a cycling blower the engine ignores; the card says so (assembly.ts, FAN_MODE_FIELD)
+  const parentFields = A.control === "SetPoint" && A.fields?.[FAN_MODE_FIELD] !== undefined ? Object.fromEntries(Object.entries(A.fields).filter(([k]) => k !== FAN_MODE_FIELD)) : A.fields;
+  const parent = objectOf(schema, A.parent, id, parentFields, parentGiven);
   if (parent && U) markRecord(parent, ["supply_air_flow_rate", "cooling_supply_air_flow_rate", "heating_supply_air_flow_rate", "no_load_supply_air_flow_rate"]);
   if (parent) out.push(parent); else refused.push(`${A.parent} is not in the schema`);
   // THE HUMIDISTAT for CoolReheat (2026-09-14): in the control zone, humidifying 0 % (no humidifier in the unit), dehumidifying at the
@@ -548,14 +552,14 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
 
   // the loop, its one supply branch — the outdoor-air system ahead of the unit when a core is drawn — and the paths that reach the zones
   let oaSpec: string | undefined;
-  if (A.oa && ervs) {
+  if (A.oa && ervs && !switched) {
     // the zones are still SIZED on the ventilation the ERVs bring (the same Flow/Area the shares come from)
     const spec = `${id} outdoor air`;
     const ds = objectOf(schema, "DesignSpecification:OutdoorAir", spec, undefined, { outdoor_air_method: "Flow/Area", outdoor_air_flow_per_zone_floor_area: A.oa.perAreaM3sM2 ?? 0 });
     if (ds) { out.push(ds); oaSpec = spec; } else refused.push("DesignSpecification:OutdoorAir is not in the schema");
   }
   if (throughUnit) {
-    const oa = outdoorAirSystem(schema, A, id);
+    const oa = outdoorAirSystem(schema, A, id, switched ? (sets.erv ?? null) : undefined);
     out.push(...oa.objects); refused.push(...oa.refused); oaSpec = oa.spec;
     out.push(rawObject("Branch", `${id} Main Branch`, [
       ["name", `${id} Main Branch`, code], ["pressure_drop_curve_name", "", code],
@@ -620,14 +624,18 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
     out.push(rawObject("ZoneHVAC:AirDistributionUnit", `${z} ADU`, [["name", `${z} ADU`, code],
       ["air_distribution_unit_outlet_node_name", nodes.zoneInlet(z), code], ["air_terminal_object_type", t.cls, dataset], ["air_terminal_name", `${z} Terminal`, code]]));
     const q = ervs?.[t.zone];
-    const erv = A.oa && q !== undefined && q > 0 ? standaloneErv(schema, A.oa.core, `${z} ERV`, q, A.oa.cardName, sets.erv) : null;
+    const erv = A.oa && q !== undefined && q > 0 ? standaloneErv(schema, A.oa.core, `${z} ERV`, q, A.oa.cardName, sets.erv, switched ? ervSwitchSchedule(id) : undefined) : null;
+    // THE ERV FIRST under a UnitarySystem's Load control (2026-11-30, the ADU: its return is in its one room, so the unit sees the
+    // ERV's air — listed second, the unit met the load before the ERV's air arrived and the room settled ~0.2 °C off; listed first
+    // with the old UnitaryHeatPump:WaterToAir the iteration failed to converge 914–955 times a year, as a Unitary system 22 — measured)
+    const ervFirst = !!erv && A.parent === "AirLoopHVAC:UnitarySystem" && (A.control ?? "Load") === "Load";
     if (erv) { out.push(...erv.objects); refused.push(...erv.refused); }
     out.push(rawObject("ZoneHVAC:EquipmentList", `${z} Equipment`, [["name", `${z} Equipment`, code], ["load_distribution_scheme", "SequentialLoad", dataset],
       ["zone_equipment_object_type", "ZoneHVAC:AirDistributionUnit", dataset], ["zone_equipment_name", `${z} ADU`, code],
-      ["zone_equipment_cooling_sequence", "1", dataset], ["zone_equipment_heating_or_no_load_sequence", "1", dataset],
+      ["zone_equipment_cooling_sequence", ervFirst ? "2" : "1", dataset], ["zone_equipment_heating_or_no_load_sequence", ervFirst ? "2" : "1", dataset],
       ...(erv ? [["zone_equipment_cooling_fraction_schedule_name", "", code], ["zone_equipment_heating_fraction_schedule_name", "", code],
         ["zone_equipment_object_type_2", "ZoneHVAC:EnergyRecoveryVentilator", dataset], ["zone_equipment_name_2", erv.name, code],
-        ["zone_equipment_cooling_sequence_2", "2", dataset], ["zone_equipment_heating_or_no_load_sequence_2", "2", dataset]] as Array<[string, string, Source]> : [])]));
+        ["zone_equipment_cooling_sequence_2", ervFirst ? "1" : "2", dataset], ["zone_equipment_heating_or_no_load_sequence_2", ervFirst ? "1" : "2", dataset]] as Array<[string, string, Source]> : [])]));
     if (erv) out.push(rawObject("NodeList", `${z} inlet nodes`, [["name", `${z} inlet nodes`, code], ["node_1_name", nodes.zoneInlet(z), code], ["node_2_name", erv.supplyNode, code]]));
     out.push(rawObject("ZoneHVAC:EquipmentConnections", `${z} Connections`, [
       ["zone_name", "", code, { zone: t.zone }], ["zone_conditioning_equipment_list_name", `${z} Equipment`, code],
@@ -669,7 +677,7 @@ export function ervAt(rec: ErvRecord, cfm: number): { w: number; sre: number; nm
     words: `${rec.make} ${rec.model} at ${cfm.toFixed(0)} cfm: ${held ? `held at its ${(cfm < rows[0]!.cfm ? rows[0]! : rows[rows.length - 1]!).cfm} cfm row (outside the certified rows)` : lo.cfm === hi.cfm ? `its ${lo.cfm} cfm row` : `between its ${lo.cfm} and ${hi.cfm} cfm rows`} — ${mix(lo.w, hi.w).toFixed(0)} W, sensible recovery ${(mix(lo.sre, hi.sre) * 100).toFixed(0)} %${nmt !== null ? `, moisture transfer ${(nmt * 100).toFixed(0)} %` : ""} (heating, 32 °F; the cooling side taken the same — the listing states only a total for cooling)` };
 }
 
-export function standaloneErv(schema: EpSchema, core: { cls: string; fields?: SystemFields }, name: string, q: number, card?: string, rec?: ErvRecord): { objects: ResolvedObject[]; refused: string[]; name: string; supplyNode: string; exhaustNode: string } {
+export function standaloneErv(schema: EpSchema, core: { cls: string; fields?: SystemFields }, name: string, q: number, card?: string, rec?: ErvRecord, switchSchedule?: string): { objects: ResolvedObject[]; refused: string[]; name: string; supplyNode: string; exhaustNode: string } {
   const out: ResolvedObject[] = [], refused: string[] = [];
   const f = core.fields ?? {};
   const rated = typeof f.nominal_supply_air_flow_rate === "number" ? f.nominal_supply_air_flow_rate : q;
@@ -677,7 +685,8 @@ export function standaloneErv(schema: EpSchema, core: { cls: string; fields?: Sy
   const at = rec ? ervAt(rec, rated / CFM_M3S_ERV) : null;
   const watts = at ? at.w * (q / rated) : typeof f.nominal_electric_power === "number" ? f.nominal_electric_power * (q / rated) : 0;
   const eff = 0.6, dp = watts > 0 ? (watts / 2) * eff / q : 0;
-  const sched = typeof f.availability_schedule_name === "string" ? f.availability_schedule_name : "";
+  // switched (ERV routing): the room's ERV runs on the switch the unit's vote sets — the card's own schedule is folded into it there
+  const sched = switchSchedule ?? (typeof f.availability_schedule_name === "string" ? f.availability_schedule_name : "");
   // the card's schedule (a marker, `@schedule:file|name`) on the fans and the unit as on the core — the writer resolves it
   const schedRuled: SystemFields | undefined = sched ? { availability_schedule_name: sched } : undefined;
   const n = { oa: `${name} OA Node`, supFanIn: `${name} Sup Fan Inlet`, supply: `${name} Supply Node`, zoneEx: `${name} Zone Exhaust Node`, exFanIn: `${name} Exh Fan Inlet`, exOut: `${name} Exh Outlet Node` };
@@ -709,14 +718,27 @@ export function standaloneErv(schema: EpSchema, core: { cls: string; fields?: Sy
   if (erv) out.push(erv); else refused.push("ZoneHVAC:EnergyRecoveryVentilator is not in the schema");
   return { objects: out, refused, name, supplyNode: n.supply, exhaustNode: n.zoneEx };
 }
-export function outdoorAirSystem(schema: EpSchema, A: GenAirLoop, id: string): { objects: ResolvedObject[]; refused: string[]; spec: string } {
+/** the schedule the ERV routing's switch sets each time step: 1 the rooms' ERVs run, 0 the unit carries the ERV's air (controls.ts) */
+export const ervSwitchSchedule = (id: string): string => `${id} ERV to rooms`;
+/** `erv` (2026-11-30, ERV routing): undefined writes the core alone, as before; given (a record or null), the path carries the
+ *  stand-alone ERV while the unit runs — its certified recovery (the record's), its own fans' power (a fan in the path), the card's
+ *  availability on the controller's minimum, and the outdoor air held at its rated share, no more */
+export function outdoorAirSystem(schema: EpSchema, A: GenAirLoop, id: string, erv?: ErvRecord | null): { objects: ResolvedObject[]; refused: string[]; spec: string } {
   const out: ResolvedObject[] = [], refused: string[] = [];
   const core = A.oa!.core, coreName = `${id} Heat Recovery Core`, spec = `${id} outdoor air`;
+  const routed = erv !== undefined;
   if (A.oa!.perAreaM3sM2 === undefined) refused.push(`${A.id}'s outdoor-air rate is not stated — the engine would size its outdoor air to zero`);
   out.push(rawObject("OutdoorAir:NodeList", `${id} outdoor air nodes`, [["node_or_nodelist_name_1", nodes.oaInlet(id), code]]));
   // a rated ERV (2026-10-07): the core's nominal flow is this unit's share of the rating, the controller's minimum the same — OA = EA
   const share = A.oa!.minM3s;
-  const hx = objectOf(schema, core.cls, coreName, share !== undefined ? { ...core.fields, nominal_supply_air_flow_rate: share } : core.fields, {
+  // routed: the installed ERV's certified recovery at its rated flow (its record), the card's typed values otherwise
+  const rated = typeof core.fields?.nominal_supply_air_flow_rate === "number" ? core.fields.nominal_supply_air_flow_rate : share;
+  const at = routed && erv && rated ? ervAt(erv, rated / CFM_M3S_ERV) : null;
+  const recEff: SystemFields = at ? { sensible_effectiveness_at_100_heating_air_flow: Number(at.sre.toFixed(3)), sensible_effectiveness_at_100_cooling_air_flow: Number(at.sre.toFixed(3)),
+    ...(at.nmt !== null ? { latent_effectiveness_at_100_heating_air_flow: Number(at.nmt.toFixed(3)), latent_effectiveness_at_100_cooling_air_flow: Number(at.nmt.toFixed(3)) } : {}) } : {};
+  // routed: the ERV's power is its fans' (the fan in the path below) — the core draws none, or the power would count twice (measured
+  // 2026-11-30: the card's 190 W on the core added 1,590 kWh of "Heat Recovery" beside the fan)
+  const hx = objectOf(schema, core.cls, coreName, share !== undefined ? { ...core.fields, ...recEff, nominal_supply_air_flow_rate: share, ...(routed ? { nominal_electric_power: 0 } : {}) } : core.fields, {
     availability_schedule_name: "", nominal_supply_air_flow_rate: "autosize",
     sensible_effectiveness_at_100_heating_air_flow: HX_EXAMPLE.sensible, latent_effectiveness_at_100_heating_air_flow: HX_EXAMPLE.latent,
     sensible_effectiveness_at_100_cooling_air_flow: HX_EXAMPLE.sensible, latent_effectiveness_at_100_cooling_air_flow: HX_EXAMPLE.latent,
@@ -724,20 +746,39 @@ export function outdoorAirSystem(schema: EpSchema, A: GenAirLoop, id: string): {
     exhaust_air_inlet_node_name: nodes.relief(id), exhaust_air_outlet_node_name: nodes.hrExhaustOut(id),
     nominal_electric_power: 0, supply_air_outlet_temperature_control: "No", heat_exchanger_type: "Plate", frost_control_type: "None", economizer_lockout: "No",
   });
+  if (hx && at) markRecord(hx, Object.keys(recEff));
   if (hx) out.push(hx); else refused.push(`${core.cls} is not in the schema`);
+  // routed: the ERV's own fans move its air through the path — their power on one fan after the core (the record's at the rated flow,
+  // the card's typed power otherwise, this unit's share), half its heat to the air (the supply fan's, the exhaust fan's goes out)
+  const fanOut = `${id} ERV Fan Outlet Node`;
+  if (routed && share) {
+    const watts = at ? at.w * (share / rated!) : typeof core.fields?.nominal_electric_power === "number" ? core.fields.nominal_electric_power * (share / rated!) : 0;
+    const eff = 0.6;
+    const fan = objectOf(schema, "Fan:ConstantVolume", `${id} ERV Fan`, undefined, {
+      availability_schedule_name: "", fan_total_efficiency: eff, pressure_rise: Number((watts * eff / share).toPrecision(6)), maximum_flow_rate: share,
+      motor_efficiency: 1, motor_in_airstream_fraction: 0.5, air_inlet_node_name: nodes.hrOut(id), air_outlet_node_name: fanOut,
+      end_use_subcategory: A.oa!.cardName ? sanitizeIdfName(A.oa!.cardName) : "Ventilation",
+    });
+    if (fan && at) markRecord(fan, ["pressure_rise"]);
+    if (fan) out.push(fan); else refused.push("Fan:ConstantVolume is not in the schema");
+  }
   const mixer = objectOf(schema, "OutdoorAir:Mixer", `${id} OA Mixer`, undefined, {
-    mixed_air_node_name: nodes.mixedAir(id), outdoor_air_stream_node_name: nodes.hrOut(id), relief_air_stream_node_name: nodes.relief(id), return_air_stream_node_name: nodes.airSupplyIn(id),
+    mixed_air_node_name: nodes.mixedAir(id), outdoor_air_stream_node_name: routed && share ? fanOut : nodes.hrOut(id), relief_air_stream_node_name: nodes.relief(id), return_air_stream_node_name: nodes.airSupplyIn(id),
   });
   if (mixer) out.push(mixer); else refused.push("OutdoorAir:Mixer is not in the schema");
-  const ctl = objectOf(schema, "Controller:OutdoorAir", `${id} OA Controller`, undefined, {
+  // routed: the outdoor air held at the ERV's share (never more — the unit takes no economizer air) and on the ERV card's own schedule
+  const cardSched = core.fields?.availability_schedule_name;
+  const ctl = objectOf(schema, "Controller:OutdoorAir", `${id} OA Controller`, routed && typeof cardSched === "string" && cardSched ? { minimum_outdoor_air_schedule_name: cardSched } : undefined, {
     relief_air_outlet_node_name: nodes.relief(id), return_air_node_name: nodes.airSupplyIn(id), mixed_air_node_name: nodes.mixedAir(id), actuator_node_name: nodes.oaInlet(id),
-    minimum_outdoor_air_flow_rate: share ?? "autosize", maximum_outdoor_air_flow_rate: "autosize", economizer_control_type: "NoEconomizer",
+    minimum_outdoor_air_flow_rate: share ?? "autosize", maximum_outdoor_air_flow_rate: routed && share ? share : "autosize", economizer_control_type: "NoEconomizer",
     lockout_type: "NoLockout", minimum_limit_type: "FixedMinimum", heat_recovery_bypass_control_type: "BypassWhenOAFlowGreaterThanMinimum",
   });
   if (ctl) out.push(ctl); else refused.push("Controller:OutdoorAir is not in the schema");
   out.push(rawObject("AirLoopHVAC:ControllerList", `${id} OA Controllers`, [["name", `${id} OA Controllers`, code], ["controller_1_object_type", "Controller:OutdoorAir", dataset], ["controller_1_name", `${id} OA Controller`, code]]));
   out.push(rawObject("AirLoopHVAC:OutdoorAirSystem:EquipmentList", `${id} OA Equipment`, [["name", `${id} OA Equipment`, code],
-    ["component_1_object_type", core.cls, dataset], ["component_1_name", coreName, code], ["component_2_object_type", "OutdoorAir:Mixer", dataset], ["component_2_name", `${id} OA Mixer`, code]]));
+    ["component_1_object_type", core.cls, dataset], ["component_1_name", coreName, code],
+    ...(routed && share ? [["component_2_object_type", "Fan:ConstantVolume", dataset], ["component_2_name", `${id} ERV Fan`, code], ["component_3_object_type", "OutdoorAir:Mixer", dataset], ["component_3_name", `${id} OA Mixer`, code]] as Array<[string, string, Source]>
+      : [["component_2_object_type", "OutdoorAir:Mixer", dataset], ["component_2_name", `${id} OA Mixer`, code]] as Array<[string, string, Source]>)]));
   out.push(rawObject("AirLoopHVAC:OutdoorAirSystem", `${id} OA System`, [["name", `${id} OA System`, code], ["controller_list_name", `${id} OA Controllers`, code], ["outdoor_air_equipment_list_name", `${id} OA Equipment`, code]]));
   const ds = objectOf(schema, "DesignSpecification:OutdoorAir", spec, undefined, { outdoor_air_method: "Flow/Area", outdoor_air_flow_per_zone_floor_area: A.oa!.perAreaM3sM2 ?? 0 });
   if (ds) out.push(ds); else refused.push("DesignSpecification:OutdoorAir is not in the schema");
@@ -887,7 +928,23 @@ export function setPointControl(schema: EpSchema, A: GenAirLoop, id: string, loo
   out.push(rawObject("EnergyManagementSystem:Actuator", availAct, [["name", availAct, code], ["actuated_component_unique_name", loopName, code], ["actuated_component_type", "AirLoopHVAC", dataset], ["actuated_component_control_type", "Availability Status", dataset]]));
   out.push(rawObject("EnergyManagementSystem:GlobalVariable", `${id} arbiter`, [["erl_variable_name_1", mode, code], ["erl_variable_name_2", last, code]]));
   const prog = `${erl}_changeover`;   // an EMS program's NAME is an Erl identifier too — the engine refuses a space or a hyphen in it (measured 2026-09-13)
-  out.push(rawObject("EnergyManagementSystem:Program", prog, [["name", prog, code], ...arbiterLines(erl, zones.length, A.changeover ?? "ZonePriority", coolAct, heatAct, mode, last, availAct, `${erl}_On`).map((l, i) => [`program_line_${i + 1}`, l, dataset] as [string, string, Source])]));
+  const lines = arbiterLines(erl, zones.length, A.changeover ?? "ZonePriority", coolAct, heatAct, mode, last, availAct, `${erl}_On`);
+  // ERV ROUTING (the CONTROLS tab, 2026-11-30): the vote's running flag switches the rooms' ERVs — 0 while the unit runs (its outdoor-air
+  // path carries the ERV's air), the ERV card's own schedule while it is off (a constant actuated each time step; the engine has no
+  // actuator on an ERV itself)
+  if (A.oa?.switched) {
+    const limits = `${id} ERV switch limits`, sch = ervSwitchSchedule(id), act = `${erl}_ErvRooms`, sens = `${erl}_ErvSched`;
+    out.push(rawObject("ScheduleTypeLimits", limits, [["name", limits, code], ["lower_limit_value", 0, dataset], ["upper_limit_value", 1, dataset], ["numeric_type", "Continuous", dataset]]));
+    out.push(rawObject("Schedule:Constant", sch, [["name", sch, code], ["schedule_type_limits_name", limits, code], ["hourly_value", 1, dataset]]));
+    out.push(rawObject("EnergyManagementSystem:Actuator", act, [["name", act, code], ["actuated_component_unique_name", sch, code], ["actuated_component_type", "Schedule:Constant", dataset], ["actuated_component_control_type", "Schedule Value", dataset]]));
+    const ref = markerRef(A.oa.core.fields?.availability_schedule_name);
+    if (ref?.schedule) out.push(rawObject("EnergyManagementSystem:Sensor", sens, [["name", sens, code], ["output_variable_or_output_meter_index_key_name", "", code, ref], ["output_variable_or_output_meter_name", "Schedule Value", dataset]]));
+    lines.push(`IF ${erl}_On > 0`, `SET ${act} = 0`, `ELSE`, `SET ${act} = ${ref?.schedule ? sens : 1}`, `ENDIF`);
+    const ov = `${id} ERV to rooms`;   // 1 the rooms' ERVs ran, 0 the unit carried the ERV's air — the fraction of the hour
+    out.push(rawObject("EnergyManagementSystem:OutputVariable", `${ov} flag`, [["name", `${ov} flag`, code], ["ems_variable_name", act, code], ["type_of_data_in_variable", "Averaged", dataset], ["update_frequency", "SystemTimestep", dataset], ["ems_program_or_subroutine_name", "", code, { system: prog }]]));
+    out.push(rawObject("Output:Variable", `${ov} hourly`, [["key_value", "EMS", dataset], ["variable_name", "", code, { system: `${ov} flag` }], ["reporting_frequency", "Hourly", dataset]]));
+  }
+  out.push(rawObject("EnergyManagementSystem:Program", prog, [["name", prog, code], ...lines.map((l, i) => [`program_line_${i + 1}`, l, dataset] as [string, string, Source])]));
   out.push(rawObject("EnergyManagementSystem:ProgramCallingManager", `${prog} manager`, [["name", `${prog} manager`, code], ["energyplus_model_calling_point", "AfterPredictorAfterHVACManagers", dataset], ["program_name_1", "", code, { system: prog }]]));
   // the mode read back hour by hour (key "EMS" in the run's SQL): −1 cooling · 0 idle · +1 heating
   const ov = `${id} mode`;

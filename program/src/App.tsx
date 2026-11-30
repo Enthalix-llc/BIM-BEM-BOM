@@ -71,6 +71,8 @@ import { appliedHolidays, specialDayDate } from "./modules/bem/core/scheduleDays
 import { type DaySetDef, type UserCalendars, USER_CALENDAR_FILE, readUserCalendars, keepInCalendars, calendarsText } from "./modules/bem/core/scheduleParts.js";
 import { BemZones } from "./modules/bem/view/BemZones.js";
 import { BemSystems, DisciplineColumn, type SheetItem } from "./modules/bem/view/BemSystems.js";
+import { BemControls, controlsPending } from "./modules/bem/view/BemControls.js";
+import type { ControlsRuling } from "./modules/bem/core/controls.js";
 import { BemRun } from "./modules/bem/view/BemRun.js";
 import { SystemOptions } from "./modules/bem/view/SystemOptions.js";
 import { zoneColor, SystemsAssembly } from "./modules/bem/view/SystemsAssembly.js";
@@ -2432,11 +2434,13 @@ export function App(): React.ReactElement {
   const stageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** THE GAINS STAGE (2026-09-13): the ZONES frame's rulings by zone and by room, retained like every other tab's */
   const [gainStage, setGainStage] = useState<GainRulings>({});
+  /** the CONTROLS tab's approaches as staged (2026-11-30) */
+  const [ctlStage, setCtlStage] = useState<ControlsRuling>({ approaches: [] });
   const gainStageRef = useRef(gainStage); gainStageRef.current = gainStage;
   const [zoneFrameTab, setZoneFrameTab] = useState<FrameTab>(() => { const v = window.localStorage.getItem("bim-zone-frame"); return (FRAME_TABS as string[]).includes(v ?? "") ? (v as FrameTab) : "OCCUPANCY"; });
   const zoneFrameTabRef = useRef(zoneFrameTab); zoneFrameTabRef.current = zoneFrameTab;
   useEffect(() => { window.localStorage.setItem("bim-zone-frame", zoneFrameTab); }, [zoneFrameTab]);
-  const applyBemLedger = useCallback(async (next: BemLedger, applied: Array<"constructions" | "ground" | "site" | "schedules" | "holidays" | "systems" | "gains"> = []) => {
+  const applyBemLedger = useCallback(async (next: BemLedger, applied: Array<"constructions" | "ground" | "site" | "schedules" | "holidays" | "systems" | "gains" | "controls"> = []) => {
     if (stageTimerRef.current) { clearTimeout(stageTimerRef.current); stageTimerRef.current = null; }
     // ONLY the applied tab's stage is done with (2026-09-10: an Apply on any tab had deleted every tab's draft); the other
     // tabs' drafts stay staged — taken from the journal, the newest copy of every tab
@@ -2487,6 +2491,7 @@ export function App(): React.ReactElement {
     if (!same(holStage, appliedHolidays(led))) want.holidays = holStage;
     if (!same(sysStage, led.systems ?? {})) want.systems = sysStage;
     if (!same(gainStage, led.gains ?? {})) want.gains = gainStage;
+    if (!same(ctlStage, led.controls ?? { approaches: [] })) want.controls = ctlStage;
     const content = stagedContent(want);
     if (content !== lastJournalRef.current) { writeJournal(window.localStorage, sha, stagedEmpty(want) ? null : want); lastJournalRef.current = content; }
     if (savedStagedRef.current !== undefined && stagedContent(savedStagedRef.current) === content) return;   // on disk already, confirmed
@@ -2503,7 +2508,7 @@ export function App(): React.ReactElement {
     }, 400);
     stageTimerRef.current = t;
     return () => { clearTimeout(t); if (stageTimerRef.current === t) stageTimerRef.current = null; };
-  }, [consStage, consGround, siteStage, schedStage, holStage, sysStage, gainStage, loadGen]);
+  }, [consStage, consGround, siteStage, schedStage, holStage, sysStage, gainStage, ctlStage, loadGen]);
   // THE INBOX (2026-11-20): an assistant's proposals in the project's inbox/ (the separate MCP package writes them), read every few
   // seconds and on focus. STAGE puts one in its tab's stage exactly as a hand edit would — the stage writer above keeps it, the tab's
   // own Apply writes it — and moves the file to inbox/staged/; REJECT moves it to inbox/rejected/. Nothing here applies anything
@@ -2874,6 +2879,7 @@ export function App(): React.ReactElement {
   /** a previous version of the sheet, from the ledger's history, STAGED (Save then writes it) */
   const restoreSystems = (s: SystemsRuling): void => { setSysStage(sanitizeStage(s)); };
   /** the ZONES frame's gain rulings (2026-09-13), by zone and by room — applied like every other tab's, the stage stripped */
+  const applyControls = async (): Promise<void> => { const next: BemLedger = { ...ledgerOf() }; if (ctlStage.approaches.length) next.controls = ctlStage; else delete next.controls; await applyBemLedger(next, ["controls"]); };
   const applyGains = async (g: GainRulings): Promise<void> => { const next: BemLedger = { ...ledgerOf() }; if (gainRulingCount(g)) next.gains = g; else delete next.gains; await applyBemLedger(next, ["gains"]); };
   /** A BEDROOM TICKED ON ZONES (2026-10-07), staged with the gains: a tick that agrees with the room's name is no ruling */
   const tickBedroom = (room: string, on: boolean): void => setGainStage((g) => {
@@ -2902,6 +2908,8 @@ export function App(): React.ReactElement {
     const sys = diagramDiff(sysStage, led?.systems).pending;
     if (sys) parts.push({ what: `the systems sheet (${sys} change${sys > 1 ? "s" : ""})`, tab: "bem-systems" });
     if (gainPending) parts.push({ what: `${gainPending} gain ruling${gainPending > 1 ? "s" : ""}`, tab: "bem-zones" });
+    const nCtl = controlsPending(ctlStage, led?.controls);
+    if (nCtl) parts.push({ what: `${nCtl} control approach change${nCtl > 1 ? "s" : ""}`, tab: "bem-controls" });
     const nZ = Object.keys(zoneStage).length;
     if (nZ) parts.push({ what: `${nZ} zone ruling${nZ > 1 ? "s" : ""}`, tab: "bem-zones" });
     return parts;
@@ -3631,6 +3639,7 @@ export function App(): React.ReactElement {
     const migration: string[] = [];
     setSysStage(sanitizeStage(staged?.systems ?? bemLedger?.systems ?? {}, migration));
     setGainStage(staged?.gains ?? bemLedger?.gains ?? {});
+    setCtlStage(staged?.controls ?? bemLedger?.controls ?? { approaches: [] });
     if (migration.length) setAsmMigration(migration);
     stageShaRef.current = sha;
   }, [bemLedger]);
@@ -5639,7 +5648,8 @@ export function App(): React.ReactElement {
           {module === "bem" && tab === "bem-run" && runView === "unmet" && (
             <section>
               <h4 title="the hours each conditioned zone's setpoint was not met — a row selects the zone, a month moves the timeline, a double-click drops the hours by degree">RUN · UNMET HOURS{bem ? ` · run ${bem.stamp}` : " · no run yet"}</h4>
-              {bem ? <UnmetHoursFrame bem={bem} imperial={imperial} selected={unmetSel} onSelect={selectUnmetZone} onMonth={(h) => setUnmetAt({ scale: "month", i: h })} onSetpoints={setZoneSetpoints} busy={bemBusy || bemRunning} before={unmetBefore} /> : <div className="muted">no run yet</div>}
+              {bem ? <UnmetHoursFrame bem={bem} imperial={imperial} selected={unmetSel} onSelect={selectUnmetZone} onMonth={(h) => setUnmetAt({ scale: "month", i: h })} onSetpoints={setZoneSetpoints} busy={bemBusy || bemRunning} before={unmetBefore}
+                tolerance={{ c: bemLedger?.reporting?.unmetToleranceC ?? null, onApply: (c) => { const next: BemLedger = { ...ledgerOf() }; if (c === null) delete next.reporting; else next.reporting = { unmetToleranceC: Number(c.toFixed(4)) }; void applyBemLedger(next, []); } }} /> : <div className="muted">no run yet</div>}
             </section>
           )}
           {module === "bem" && tab === "bem-run" && eff.has("idf") && !graphView && !reportView && runView !== "unmet" && (
@@ -5676,6 +5686,7 @@ export function App(): React.ReactElement {
               <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)} title={t.title}>{t.label}</button>
             ))}
           </div>
+          {tab === "bem-controls" && <BemControls ledger={bemLedger} stage={ctlStage} onStage={setCtlStage} onApply={() => { void applyControls(); }} onRevert={() => setCtlStage(bemLedger?.controls ?? { approaches: [] })} busy={bemBusy} sheetStaged={diagramDiff(sysStage, bemLedger?.systems).pending > 0} />}
           {tab === "bem-systems" && (
             // the disciplines as sub-tabs of SYSTEMS (user, 2026-09-10): MECHANICAL is the assembly sheet; the others come with their slices
             <div className="subTabs">

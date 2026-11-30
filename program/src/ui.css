@@ -1498,3 +1498,12 @@ body.explaining .explainHover { outline: 1px dashed #7fd0a0; outline-offset: 1px
 .unmetTable td.setCell { cursor: context-menu; text-decoration: underline dotted; text-underline-offset: 3px; }
 .unmetTable .was { color: var(--muted); font-weight: normal; font-size: 0.9em; white-space: nowrap; }
 .setpointDialog { min-width: 380px; }
+
+/* THE CONTROLS TAB (2026-11-30): an approach per card, its in-force switch at the head, a refused one ringed in the warning colour */
+.ctlCard { border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; margin: 6px 0; display: flex; flex-direction: column; gap: 4px; }
+.ctlCard.refused { border-color: var(--warn); }
+.ctlHead { display: flex; gap: 8px; align-items: center; }
+.ctlLabel { flex: 1; min-width: 0; }
+.ctlBody { display: flex; flex-direction: column; gap: 3px; }
+.ctlRoom { display: flex; gap: 10px; align-items: center; }
+.ctlAdd { display: flex; gap: 6px; margin: 8px 0; }

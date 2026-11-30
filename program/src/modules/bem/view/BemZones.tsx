@@ -134,7 +134,7 @@ export function BemZones(p: { model: BemModelOutcome | null; selectedZone: strin
             const unit = p.compiled.hvac.find((h) => h.zones.includes(z.name)) ?? null, fw = unit?.wired ?? null, sp = fw?.control === "SetPoint";
             // ONE HEAT PUMP PER THERMOSTAT (2026-09-13): the zone's own unit, named card + zone, when its card was split
             const ownUnit = unit && z.fedBy && p.compiled.splitIds?.[z.fedBy] ? unit.id : null;
-            const damper = fw ? (z.terminal?.cls ?? defaultTerminalFor(fw.parent)) : null;
+            const damper = fw ? (z.terminal?.cls ?? defaultTerminalFor(fw.parent, fw.terminals.length)) : null;
             return (
               <div key={z.id} className={`zoneCard${z.name === p.selectedZone ? " sel" : ""}`} style={{ borderLeftColor: zoneColor(z.id) }}>
                 <div className="zoneHead" onClick={() => p.onZone(z.name === p.selectedZone ? null : z.name)}><b style={{ color: zoneColor(z.id) }}>{z.name}</b> <span className="muted">· {z.rooms.length} room{z.rooms.length === 1 ? "" : "s"} · {fed ? <span className="src-user">served by {fed}{ownUnit ? ` · its own unit ${ownUnit}` : ""}{z.fans.length ? ` · exhaust ${z.fans.map(nodeLabel).join(", ")}` : ""}</span> : <span className="src-code">ideal loads — connect a terminal or zone equipment to its Air in on the sheet</span>}</span></div>

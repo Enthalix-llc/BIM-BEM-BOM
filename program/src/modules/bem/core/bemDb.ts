@@ -14,6 +14,7 @@
 // read: the model as run, the runs, and the results the paint and the tables
 // need, in one long table keyed by scope / key / month / metric.
 
+import type { ControlsRuling } from "./controls.js";
 import { DIV_PREFIX, UNMET_PREFIX, type ZoneDivergence } from "./zoneDivergence.js";
 import type { CheckRow, ZoneSide } from "./modelChecks.js";
 import type { ScheduleDays } from "./scheduleDays.js";
@@ -225,7 +226,10 @@ export interface WiredAirLoop {
      *  a ZoneHVAC:EnergyRecoveryVentilator per zone on the card's schedule, the unit itself with no outdoor-air system */
     zoneM3s?: Record<string, number>;
     /** the core card's name on the sheet (its ID, else its label) — the ERV's fans report under it (user, 2026-10-07: "seperate the House and ADU ERVs") */
-    cardName?: string };
+    cardName?: string;
+    /** ERV ROUTING IN FORCE (the CONTROLS tab, 2026-11-30): the ERV's air through the unit's outdoor-air path while the unit runs,
+     *  into the `zoneM3s` rooms (the return-air rooms) while it is off — switched by the unit's own vote (controls.ts) */
+    switched?: boolean };
 }
 /** a FLUID LOOP compiled from the sheet (2026-09-12): a water ring through a pump, its producers and its consumers, or an
  *  explicit PlantLoop / CondenserLoop card with them on its sides — written in full by the generator */
@@ -325,11 +329,16 @@ export interface BemLedger {
    *  "Conditioned default district heat/cool" or "Unconditioned with load transfer to adjoining spaces"): by the zone's name,
    *  the user's choice and when. Unruled, the zone keeps the default (ideal loads, reported as district heating and cooling) */
   unserved?: Record<string, UnservedRuling>;
+  /** THE CONTROLS TAB'S APPROACHES (2026-11-30): each with an "in force" switch, every run (controls.ts) */
+  controls?: ControlsRuling;
+  /** THE UNMET-HOUR COUNT'S MARGIN (2026-11-30, typed on RUN › UNMET HOURS): OutputControl:ReportingTolerances, °C, heating and
+   *  cooling alike — it changes the COUNT, never the operation (ThermalComfort.cc); unset = the engine's 0.2 °C */
+  reporting?: { unmetToleranceC?: number };
   /** STAGED, NOT YET APPLIED (2026-09-09): what the CONSTRUCTIONS and SITE
    *  tabs hold on their Apply buttons, written as it is staged so a restart
    *  keeps the user's work (the user, 2026-09-09: "the idf db changes were
    *  not retained" — a stage that lived only in the process) */
-  staged?: { at: string; constructions?: Record<string, ConstructionRuling>; ground?: GroundRuling; site?: SiteRuling; schedules?: Partial<Record<ScheduleRole, ScheduleRef>>; holidays?: DaySetDef | null; systems?: SystemsRuling; gains?: GainRulings };
+  staged?: { at: string; constructions?: Record<string, ConstructionRuling>; ground?: GroundRuling; site?: SiteRuling; schedules?: Partial<Record<ScheduleRole, ScheduleRef>>; holidays?: DaySetDef | null; systems?: SystemsRuling; gains?: GainRulings; controls?: ControlsRuling };
   /** THE FILE CHANGED: carried from an earlier version of the file (core/ifcChanges.ts) */
   carriedFrom?: { fromSha: string; fromName: string; at: string; carried: number; kept: string[]; overwritten: string[]; dropped: string[] };
 }

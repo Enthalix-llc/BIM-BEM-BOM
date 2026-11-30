@@ -387,6 +387,12 @@ export function substitute(asm: Assembly, id: string, to: { node: NodeKind; cls?
   const f0 = n.fields ?? {};
   if (f0[SUPPLEMENTAL_FIELD] !== undefined && /^AirLoopHVAC:Unitary/.test(n.cls ?? "") && /^AirLoopHVAC:Unitary/.test(to.cls ?? "")) carried[SUPPLEMENTAL_FIELD] = f0[SUPPLEMENTAL_FIELD]!;
   if (typeof f0[EQUIPMENT_FIELD] === "string" && n.cls && to.cls && kindsForClass(n.cls).some((k) => kindsForClass(to.cls!).includes(k))) carried[EQUIPMENT_FIELD] = f0[EQUIPMENT_FIELD]!;
+  // the blower's operating mode by its MEANING (FAN_MODE_FIELD): a cycling blower stays cycling, a continuous one continuous
+  if (/^AirLoopHVAC:Unitary/.test(n.cls ?? "") && /^AirLoopHVAC:Unitary/.test(to.cls ?? "")) {
+    const v = f0[FAN_MODE_FIELD];
+    if (typeof v === "string" && v && v !== "@never" && v !== "@always") carried[FAN_MODE_FIELD] = v;   // a schedule: its values say
+    else if (fanCycles(n.cls, f0) !== fanCycles(to.cls, {})) carried[FAN_MODE_FIELD] = fanCycles(n.cls, f0) ? "@never" : "@always";
+  }
   if (Object.keys(carried).length) next.fields = carried;
   const { map, drops } = rehang(lines, portsOfNode(next, cat));
   const dropIds = new Set(drops.map((d) => d.edge.id));
@@ -517,9 +523,22 @@ export const TERMINAL_FIELD = { cls: "terminal_object_type", maxFlow: "terminal_
 export const TERMINAL_MIN_FRACTION = 0.25;
 /** THE TWO SIDES OF A ZONE'S THERMOSTAT (user, 2026-09-14): a Zone card's field per side, `off` = that setpoint is put out of reach in the IDF */
 export const THERMOSTAT_SIDE_FIELD = { heating: "thermostat_heating", cooling: "thermostat_cooling" } as const;
-/** the damper a parent's zones take when the Zone says nothing: the damper that opens both ways under a UnitarySystem, the
- *  engine's own constant-volume outlet under a UnitaryHeatPump:WaterToAir (HeatPumpWaterToAirEquationFit.idf) */
-export const defaultTerminalFor = (parentCls: string): string => (parentCls === "AirLoopHVAC:UnitarySystem" ? "AirTerminal:SingleDuct:VAV:HeatAndCool:NoReheat" : "AirTerminal:SingleDuct:ConstantVolume:NoReheat");
+/** the damper a parent's zones take when the Zone says nothing: the damper that opens both ways under a UnitarySystem serving
+ *  SEVERAL zones (the zoned unit), else the engine's own constant-volume outlet — a unit serving ONE room has no damper, its outlet
+ *  passes what the blower sends (the user, 2026-11-30, of the ADU: "Why would the ADU have a VAV damper? It does not vary the flow.
+ *  If the WaterFurnace series 5 provides a two speed operation, then that is a function of the fan") — HeatPumpWaterToAirEquationFit.idf */
+export const defaultTerminalFor = (parentCls: string, zonesServed = 2): string => (parentCls === "AirLoopHVAC:UnitarySystem" && zonesServed > 1 ? "AirTerminal:SingleDuct:VAV:HeatAndCool:NoReheat" : "AirTerminal:SingleDuct:ConstantVolume:NoReheat");
+/** THE BLOWER'S OPERATING MODE (2026-11-30): the parents' own field. Its blank means CYCLING on a UnitaryHeatPump:WaterToAir and
+ *  CONTINUOUS on a UnitarySystem (each class's IDD note), so a card changed between them carries the meaning, not the blank: "@never"
+ *  (a constant 0) is cycling, "@always" continuous. Under SetPoint control the UnitarySystem does not read it (its IDD note: "not used
+ *  when set point based control is used") — the blower then runs whenever the unit is available, said on the card */
+export const FAN_MODE_FIELD = "supply_air_fan_operating_mode_schedule_name";
+/** does the card's blower cycle with its coils? (blank read by the class's own default) */
+export function fanCycles(cls: string | undefined, f: SystemFields | undefined): boolean {
+  const v = f?.[FAN_MODE_FIELD];
+  if (v === undefined || v === "") return cls !== "AirLoopHVAC:UnitarySystem";
+  return v === "@never";
+}
 /** the damper a Zone card states: its class and the engine's two fields, only what is typed */
 export function terminalOfZone(n: AsmNode): { cls?: string; fields?: SystemFields } | undefined {
   const f = n.fields ?? {};
@@ -738,7 +757,7 @@ export function compileAssembly(asm: Assembly, zoneNames: string[], assign: Zone
         const other = zoneOf.get(zn);
         if (other && other !== p.id) { refusals.push({ node: z.id, text: `${zn} is served twice (${label(byId.get(other)!)} and ${label(p)}) — a zone is in at most one system` }); continue; }
         zoneOf.set(zn, p.id); zones.push(zn);
-        term.push({ zone: zn, cls: z.terminal?.cls ?? defaultTerminalFor(cls), ...(z.terminal?.fields ? { fields: z.terminal.fields } : {}) });
+        term.push({ zone: zn, cls: z.terminal?.cls ?? defaultTerminalFor(cls, fed.length), ...(z.terminal?.fields ? { fields: z.terminal.fields } : {}) });
       }
       if (!fed.length) refusals.push({ node: p.id, text: `${label(p)} reaches no zone — run its Air out to each Zone's Air in (the Zone carries the damper)` });
       // THE CONTROL (2026-09-13, read from the engine's source — the three it offers): SETPOINT when the unit feeds several
@@ -753,6 +772,8 @@ export function compileAssembly(asm: Assembly, zoneNames: string[], assign: Zone
       const vav = term.some((t) => /VAV/.test(t.cls));
       const control = unitary ? pick("control_type", zones.length > 1 ? "SetPoint" : vav ? "SingleZoneVAV" : "Load") : "Load";
       const setPoint = unitary && control === "SetPoint";
+      // a blower that cycles with its compressor cannot be written under SetPoint (FAN_MODE_FIELD): said, never dropped silently
+      if (setPoint && fanCycles(cls, f)) cautions.push({ node: p.id, text: `${name(p)}'s blower is set to cycle with the compressor, but under SetPoint control EnergyPlus does not read the fan's operating mode (the UnitarySystem's own note): the blower runs whenever the unit is available — in hours its compressor is off as well` });
       const tOn = zones.filter((z) => zoneCard(z)?.thermostat !== false);
       const uncontrolled = zones.filter((z) => !tOn.includes(z));
       let split = false;   // a WaterToAir heat pump on several thermostats → one unit per thermostat (below)

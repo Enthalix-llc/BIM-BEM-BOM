@@ -17,7 +17,7 @@
 
 export type AppModule = "bim" | "bem" | "bom";
 
-export type TabId = "bim-edit" | "bem-site" | "bem-constructions" | "bem-schedules" | "bem-zones" | "bem-systems" | "bem-run" | "bom-ops" | "bom-cfd";
+export type TabId = "bim-edit" | "bem-site" | "bem-constructions" | "bem-schedules" | "bem-zones" | "bem-systems" | "bem-controls" | "bem-run" | "bom-ops" | "bom-cfd";
 
 export interface TabDef { id: TabId; label: string; title: string }
 
@@ -44,6 +44,7 @@ export const MODULES: ModuleDef[] = [
     { id: "bem-schedules", label: "SCHEDULES", title: "a schedule per role — the library's profiles" },
     { id: "bem-zones", label: "ZONES", title: "what each zone runs on — conditioning, thermostat, infiltration, people, the system serving it, its load overrides" },
     { id: "bem-systems", label: "SYSTEMS", title: "the mechanical, electrical and plumbing systems the file names — heating, cooling, ventilation · power, lighting, generation · hot water, water — and the loads they carry" },
+    { id: "bem-controls", label: "CONTROLS", title: "control approaches for the systems — ERV routing, each in force or not, written into every run with the engine's own objects" },
     { id: "bem-run", label: "RUN", title: "validate, run, the log, the results and the lens" },
   ] },
   { id: "bom", label: "BOM", title: "the operations model — bom.db: schedules, tariff, bills, calibration", accentVar: "--accent-bom", file: "bom.db", tabs: [

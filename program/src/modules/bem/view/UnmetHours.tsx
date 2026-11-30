@@ -90,8 +90,11 @@ export function UnmetHoursFrame(p: { bem: BemOutcome; imperial: boolean; selecte
   /** a run or a rebuild under way: the dialog's buttons wait */
   busy?: boolean;
   /** the run before the last setpoint change — each row reads what it was */
-  before?: UnmetBefore | null }): ReactNode {
+  before?: UnmetBefore | null;
+  /** THE COUNT'S MARGIN (2026-11-30): the tolerance the next run counts with (°C, null = the engine's 0.2) and its Apply */
+  tolerance?: { c: number | null; onApply: (c: number | null) => void } }): ReactNode {
   const { bem, imperial } = p;
+  const [tolDraft, setTolDraft] = useState<number | null | undefined>(undefined);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [dlg, setDlg] = useState<{ zone: string; heatC: number | null; coolC: number | null } | null>(null);
   const up = (s: string): string => s.toUpperCase();
@@ -131,7 +134,16 @@ export function UnmetHoursFrame(p: { bem: BemOutcome; imperial: boolean; selecte
     <div className="unmetView">
       <div className="runGraphNote">
         run {bem.stamp} — the hours each conditioned zone's air stood below its heating setpoint or above its cooling setpoint by more than
-        the engine's tolerance (0.2 °C = 0.36 °F, OutputControl:ReportingTolerances' default). A row selects its zone in the model (⌘/Ctrl
+        the tolerance while the zone asked for heat or cooling (ThermalComfort.cc). The tolerance is the COUNT's margin, never the operation's —
+        the gap between the heating and cooling setpoints (ZONES) is what lets a zone rest.{" "}
+        {p.tolerance && (() => {
+          const cur = p.tolerance.c, shown = tolDraft === undefined ? cur : tolDraft;
+          const f = imperial ? 1.8 : 1;
+          return <span className="unmetTol">tolerance <NumInput value={shown === null ? null : Number((shown * f).toFixed(2))} placeholder={(0.2 * f).toFixed(2)} digits={2} min={0} max={10 * f} onValue={(v) => setTolDraft(v === null ? null : v / f)} /> {imperial ? "°F" : "°C"}
+            {" "}<span className="muted">{cur === null ? "(the engine's 0.2 °C)" : "(typed)"} — applies from the next run</span>
+            {tolDraft !== undefined && tolDraft !== cur && <> <button className="chip" onClick={() => { p.tolerance!.onApply(tolDraft); setTolDraft(undefined); }}>apply</button> <button className="chip" onClick={() => setTolDraft(undefined)}>revert</button></>}
+          </span>;
+        })()}{" "}A row selects its zone in the model (⌘/Ctrl
         adds); a month moves the timeline there; double-click a heating or cooling row to drop its hours by whole {du} of divergence,
         double-click again to roll them up{p.onSetpoints ? "; right-click a setpoint to change the zone's thermostat and run again" : ""}. Unconditioned zones are not listed{unconditioned.length ? ` (${unconditioned.length}: ${unconditioned.join(", ")})` : ""}.
         {!hourly && <span className="runStale"> This run holds no hourly temperatures — Run again for the colours, the timeline and the drill-down.</span>}

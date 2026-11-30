@@ -407,6 +407,8 @@ export interface IdfSiteSettings {
   location?: { latitude: number; longitude: number; elevationM: number };
   /** the time zone the weather file states (2026-09-15); unset = the longitude's */
   timeZone?: number;
+  /** the unmet-hour count's margin, °C (2026-11-30, RUN › UNMET HOURS); unset = the engine's 0.2 — no object written */
+  unmetToleranceC?: number;
 }
 /** the five sections of the CONSTRUCTIONS tab (2026-09-08), by the type's class */
 export type ConsSection = "roof" | "wall" | "window" | "door" | "floor";
@@ -1583,6 +1585,8 @@ export function writeIdf(
     obj("Output:Table:SummaryReports", "AnnualBuildingUtilityPerformanceSummary", "DemandEndUseComponentsSummary", "ZoneComponentLoadSummary", "HVACSizingSummary", "ComponentSizingSummary", "CoilSizingDetails", "SystemSummary",
       "ClimaticDataSummary", "EnvelopeSummary", "SensibleHeatGainSummary", "ShadingSummary", ...(model.tariff?.card.charges ? ["TariffReport", "EconomicResultSummary"] : []));
     obj("OutputControl:Table:Style", "CommaAndHTML", "JtoKWH");
+    // THE UNMET-HOUR COUNT'S MARGIN (2026-11-30): typed on RUN › UNMET HOURS — the count's, never the operation's (ThermalComfort.cc)
+    if (site$.unmetToleranceC !== undefined) obj("OutputControl:ReportingTolerances", String(site$.unmetToleranceC), String(site$.unmetToleranceC));
     obj("Output:Variable", "*", "Zone Ideal Loads Supply Air Total Heating Energy", "Monthly");
     obj("Output:Variable", "*", "Zone Ideal Loads Supply Air Total Cooling Energy", "Monthly");
     // every zone's heating and cooling WHATEVER serves it (2026-09-15): the ideal-loads pair is silent for a zone on
