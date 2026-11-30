@@ -1030,7 +1030,7 @@ export function querySystemQa(db: Database): SystemQaRow[] {
   return (r[0]?.values ?? []).map((v) => ({ subject: String(v[0]), kind: String(v[1]) as SystemQaRow["kind"], cls: String(v[2]), checks: JSON.parse(String(v[4])) as SystemQaRow["checks"], gaps: Number(v[3]) }));
 }
 export function provenanceCensus(db: Database): Record<Source, number> {
-  const c: Record<Source, number> = { file: 0, dataset: 0, "code-default": 0, user: 0 };
+  const c: Record<Source, number> = { file: 0, dataset: 0, "code-default": 0, user: 0, record: 0 };
   const bump = (s: string, n = 1): void => { if (s in c) c[s as Source] += n; };
   for (const [s, n] of db.exec("SELECT source, count(*) FROM settings GROUP BY source")[0]?.values ?? []) bump(String(s), Number(n));
   for (const col of ["conditioned_source", "setpoint_source", "infiltration_source"]) {

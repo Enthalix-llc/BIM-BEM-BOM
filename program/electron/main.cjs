@@ -36,7 +36,7 @@ const libraryDir = () => (PROJECT_DIR ? path.join(PROJECT_DIR, "library") : data
 const importsDir = () => (PROJECT_DIR ? path.join(PROJECT_DIR, "imports", "bom") : path.join(dataDir(), "bom", "imports"));
 const storeFile = () => (PROJECT_DIR ? path.join(PROJECT_DIR, "project.sqlite") : path.join(APP_DIR, "projects.sqlite"));
 /** the user's own libraries: names the renderer reads and writes as it always did, kept in the project's library/ */
-const LIBRARY_NAMES = new Set(["materials-user.json", "schedules-user.idf", "calendars-user.json"]);
+const LIBRARY_NAMES = new Set(["materials-user.json", "schedules-user.idf", "calendars-user.json", "equipment.json"]);
 
 // THE SETTINGS (the app's own): the default template, the projects folder, the recent projects (newest first), the project last open
 const SETTINGS_FILE = path.join(APP_DIR, "settings.json");

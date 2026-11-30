@@ -14,6 +14,8 @@ import { bedroomsIn } from "../core/bemGains.js";
 import { DHW_EXAMPLE, RECOVERY, HUD_FHA_CITE, HPWH_ELEMENT_OFFSET_K, hudFha, skinFromStandby, tankAreaM2 } from "../core/dhwWrite.js";
 import type { IoReference } from "../core/ioReference.js";
 import { RefButton } from "./SystemOptions.js";
+import { InstalledUnit } from "./ComponentSettings.js";
+import { EQUIPMENT_FIELD, type EquipmentRecord } from "../core/equipmentRecord.js";
 import { KV, NumInput } from "./bemUi.js";
 
 export interface PlumbRoom { room: string; zone: string; conditioned: boolean }
@@ -30,6 +32,8 @@ export interface PlumbingColumnProps {
   occupants: number | null;
   /** the bedroom ticks on ZONES as applied (2026-10-07) — the one place a bedroom is said */
   bedroomMarks: Readonly<Record<string, boolean>>;
+  /** the project's equipment records (2026-11-30): a heater card names the installed heater */
+  equipment?: EquipmentRecord[];
 }
 
 const GAL = 0.003785411784;
@@ -101,6 +105,8 @@ function CardSettings(p: PlumbingColumnProps & { n: AsmNode; refused: string[]; 
       </div>
       {p.refused.map((t, i) => <div key={i} className="src-warn">{t}</div>)}
       {p.cautions.map((t, i) => <div key={`c${i}`} className="src-user">{t}</div>)}
+      {kind && <InstalledUnit cls={realClassOf(n.cls ?? "")} value={f[EQUIPMENT_FIELD]} records={p.equipment} onValue={(k) => set(EQUIPMENT_FIELD, k ?? null)} />}
+      {kind && typeof f[EQUIPMENT_FIELD] === "string" && <div className="muted">the record states the tank, the element{kind === "hpwh" ? ", the heat pump's output, COP and rating point" : ""} — a number typed below still wins over it</div>}
       {kind && (
         <>
           <table className="pvFields"><tbody>

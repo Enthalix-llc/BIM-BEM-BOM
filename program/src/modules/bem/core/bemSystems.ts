@@ -21,7 +21,9 @@ import { isConditioned, sanitizeIdfName } from "./bemIdf.js";
 import { SECTION_TREE, CODE_DEFAULT_SYSTEM, type SystemSection } from "./mepFocus.js";
 import { HVAC_KINDS } from "./bemDb.js";
 import { loopFluidOf, GLYCOL_WORDS, loopDtOf, rhoCpOf, vsWaterAtDt, LOOP_DT_OPTIONS } from "./loopFluid.js";
-import { generateAirLoop, generateLoop, groundHeatExchanger, loopSetpoint, waterToAirCurves, variableSpeedSet, GHX_CLASSES, type GenAirLoop, type GenPlantLoop } from "./epAssemble.js";
+import { generateAirLoop, generateLoop, groundHeatExchanger, loopSetpoint, waterToAirCurves, variableSpeedSet, vsFromFit, GHX_CLASSES, type GenAirLoop, type GenPlantLoop, type VsSet } from "./epAssemble.js";
+import { recordOf, recordWords, EQUIPMENT_FIELD, type WahpRecord } from "./equipmentRecord.js";
+import { fitWahp } from "./equipmentFit.js";
 import { UH_WATER_REFUSAL, UH_FAN_DEFAULT, UH_MANAGER_FIELD } from "./componentForms.js";
 import type { IdfObject } from "./idfLib.js";
 import type { ScheduleRef } from "./schedules.js";
@@ -270,6 +272,28 @@ export function resolveSystems(r: SystemsRuling | undefined, input: BemInput, op
   const wiredWater = new Map<string, GenPlantLoop["demand"]>();   // a wired ruling's coil water branches, for the loop it stands on
   let curvesDone = false, vsCurvesDone = false;
   const vs = schema ? variableSpeedSet(schema, opts.datasets ?? []) : null;   // the variable-speed speed set, read from the engine's example
+  // THE INSTALLED UNITS (2026-11-30): a card naming an equipment record is written from it — the record read from the library by its key
+  // (so a commit holds it), fitted once per record, its curves emitted once. A record is ONE installed unit: named by more than one
+  // ruling (a card written as one unit per thermostat) it is refused on every one, never multiplied
+  const recordKeyOf = (h: { fields?: SystemFields }): string | null => { const v = h.fields?.[EQUIPMENT_FIELD]; return typeof v === "string" && v ? v : null; };
+  const recordUse = new Map<string, number>();
+  for (const h of r.hvac ?? []) { const k = recordKeyOf(h); if (k && h.wired) recordUse.set(k, (recordUse.get(k) ?? 0) + 1); }
+  const unitSets = new Map<string, { set: VsSet | null; refused: string[]; notes: string[] }>();
+  const unitSetOf = (k: string): { set: VsSet | null; refused: string[]; notes: string[] } => {
+    let u = unitSets.get(k);
+    if (u) return u;
+    const rec = recordOf(opts.datasets ?? [], k);
+    if (!rec) u = { set: null, refused: [`the equipment record "${k}" is not in the project's library (library/equipment.json)`], notes: [] };
+    else if (rec.kind !== "water-to-air-heat-pump") u = { set: null, refused: [`the equipment record "${k}" is a ${rec.kind}, not a water-to-air heat pump`], notes: [] };
+    else {
+      const fit = fitWahp(rec as WahpRecord);
+      const words = `${recordWords(rec)} — ${fit.cooling.length} cooling / ${fit.heating.length} heating speeds fitted from ${rec.sources.map((x) => x.doc ?? x.title).join(", ")}; ${fit.fan.words}`;
+      u = { set: fit.refused.length ? null : vsFromFit(fit, vs, words), refused: fit.refused, notes: fit.notes };
+    }
+    unitSets.set(k, u);
+    return u;
+  };
+  const unitCurvesDone = new Set<string>();
   // each loop's sizing (2026-10-08): the pump card's ΔT and the ρ·cp of the fluid its ground heat exchanger states — only a loop whose
   // pump card has a ΔT typed re-sizes its coils' water; untyped, the example's reference flows stand as before
   const loopSizing = new Map<string, { dtK: number; rhoCp: number }>();
@@ -439,22 +463,35 @@ export function resolveSystems(r: SystemsRuling | undefined, input: BemInput, op
       }
       // THE LOOP ΔT (2026-10-08): the coils' water sized by the pump card's ΔT and the loop's fluid — each speed's reference flow
       const sizing = h.wired?.loop ? loopSizing.get(h.wired.loop) : undefined;
-      const vsU = vs && sizing ? { ...vs, cooling: vs.cooling && vsWaterAtDt(vs.cooling, "cooling", sizing.dtK, sizing.rhoCp), heating: vs.heating && vsWaterAtDt(vs.heating, "heating", sizing.dtK, sizing.rhoCp) } : vs;
-      const gen = generateAirLoop(schema, A, vsU ? { vs: vsU } : {});
+      const recKey = recordKeyOf(h);
+      const unit = recKey ? unitSetOf(recKey) : null;
+      if (recKey && (recordUse.get(recKey) ?? 0) > 1) refused.push(`the equipment record "${recKey}" is ONE installed unit and ${recordUse.get(recKey)} units name it (a card written as one heat pump per thermostat) — change the card to a Unitary system with zone dampers, one unit`);
+      if (unit) refused.push(...unit.refused);
+      // the installed unit's own water flows stand (its record); the loop ΔT re-sizes only the engine example's reference flows
+      const vsU = unit?.set ?? (vs && sizing ? { ...vs, cooling: vs.cooling && vsWaterAtDt(vs.cooling, "cooling", sizing.dtK, sizing.rhoCp), heating: vs.heating && vsWaterAtDt(vs.heating, "heating", sizing.dtK, sizing.rhoCp) } : vs);
+      // the ERV card's equipment record (2026-11-30): the installed ERV's certified power and recovery
+      const ervKey = typeof A.oa?.core.fields?.[EQUIPMENT_FIELD] === "string" ? String(A.oa.core.fields[EQUIPMENT_FIELD]) : "";
+      const ervRec = ervKey ? recordOf(opts.datasets ?? [], ervKey) : null;
+      if (ervKey && !ervRec) refused.push(`the ERV's equipment record "${ervKey}" is not in the project's library (library/equipment.json)`);
+      else if (ervRec && ervRec.kind !== "erv") refused.push(`the ERV's equipment record "${ervKey}" is a ${ervRec.kind}, not an ERV`);
+      const gen = generateAirLoop(schema, A, { ...(vsU ? { vs: vsU } : {}), ...(ervRec?.kind === "erv" ? { erv: ervRec } : {}) });
       if (gen.refused.length) refused.push(...gen.refused);
       else {
         // the single-speed coils' curves from the DataSets, the variable-speed set's curves from the example — each emitted once
         const notes: string[] = [];
-        if (gen.usesEquationFit && !curvesDone) {
+        if (gen.usesEquationFit && !curvesDone && !refused.length) {
           const cv = waterToAirCurves(opts.datasets ?? []);
           if (cv.missing.length) refused.push(`the water-to-air coils' curves ${cv.missing.join(", ")} are not in the engine's dataset (DataSets/WaterToAirHeatPumps.idf) — nothing to rate the coils with`);
           else { objects.push(...cv.objects); curvesDone = true; notes.push(`single-speed curves: ${cv.citation}`); }
         }
-        if (gen.usesVs && vs && !vsCurvesDone) {
+        if (gen.usesVs && unit?.set) {
+          notes.push(`the installed unit: ${unit.set.citation}${unit.notes.length ? ` (${unit.notes.join("; ")})` : ""}`);
+        } else if (gen.usesVs && vs && !vsCurvesDone && !refused.length) {
           if (vs.missing.length) refused.push(`the variable-speed set is incomplete — ${vs.missing.join(", ")}`);
           else { objects.push(...vs.curves); vsCurvesDone = true; notes.push(`variable-speed set: ${vs.citation}`); }
         }
         if (notes.length) curveNote = notes.join(" · ");
+        if (!refused.length && gen.usesVs && unit?.set && !unitCurvesDone.has(recKey!)) { objects.push(...unit.set.curves); unitCurvesDone.add(recKey!); }
         if (!refused.length) { objects.push(...gen.objects); wiredWater.set(h.id, gen.waterBranches); if (gen.oaSpec) for (const z of zones) zoneOaSpec.set(z, gen.oaSpec); if (A.oa?.citation) notes.push(`outdoor air: ${A.oa.citation}`); }
       }
       needSystemSizing = true;
@@ -508,7 +545,13 @@ export function resolveSystems(r: SystemsRuling | undefined, input: BemInput, op
     if (fluid) groundWords.push(`the loop's fluid ${fluid.pct}% ${GLYCOL_WORDS[fluid.glycol]} by ${fluid.basis} (${fluid.weightPct.toFixed(1)} wt%), freezes at ${fluid.freezeC.toFixed(1)} °C`);
     const dt = loopDtOf(L.pump.fields);
     groundWords.push(`the flow sized at ΔT ${dt.k.toFixed(2)} °C (${(dt.k * 9 / 5).toFixed(1)} °F, ${LOOP_DT_OPTIONS.find((o) => o.id === dt.source)!.label}${dt.ruled ? "" : " — until typed on the pump card"})`);
-    const gen = generateLoop(schema, { id: L.id, cls: L.cls, ...(L.fields ? { fields: L.fields } : {}), pump: L.pump, supply, demand, fluid, dtK: dt.k });
+    // the pump card's equipment record (2026-11-30): the installed pump's power
+    const pumpKey = typeof L.pump.fields?.[EQUIPMENT_FIELD] === "string" ? String(L.pump.fields[EQUIPMENT_FIELD]) : "";
+    const pumpRec = pumpKey ? recordOf(opts.datasets ?? [], pumpKey) : null;
+    if (pumpKey && !pumpRec) refused.push(`the pump's equipment record "${pumpKey}" is not in the project's library (library/equipment.json)`);
+    else if (pumpRec && pumpRec.kind !== "pump") refused.push(`the pump's equipment record "${pumpKey}" is a ${pumpRec.kind}, not a pump`);
+    else if (pumpRec) groundWords.push(`the pump${pumpRec.count > 1 ? "s" : ""}: ${pumpRec.count} × ${recordWords(pumpRec)}, ${pumpRec.count * pumpRec.each.maxW} W at the top of the range${pumpRec.control === "variable" ? ", the power with the cube of the flow (the affinity law)" : " whenever it runs (a fixed-speed pump)"}`);
+    const gen = generateLoop(schema, { id: L.id, cls: L.cls, ...(L.fields ? { fields: L.fields } : {}), pump: L.pump, supply, demand, fluid, dtK: dt.k, ...(pumpRec?.kind === "pump" ? { pumpRecord: pumpRec } : {}) });
     refused.push(...gen.refused);
     const sp = loopSetpoint(schema, L.id, ground);
     if (!refused.length) { objects.push(...gen.objects); if (sp) objects.push(sp); needPlantSizing = true; }

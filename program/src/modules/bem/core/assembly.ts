@@ -13,6 +13,7 @@
 // water coil with no loop, a zone on two systems) is refused and named on
 // the node, never bent into something else.
 
+import { EQUIPMENT_FIELD, kindsForClass } from "./equipmentRecord.js";
 import type { BemInput } from "./bemInput.js";
 import type { SystemsRuling, HvacRuling, HvacKind, SystemFields, FromFile, VentilationRuling, WiredAirLoop, LoopRuling } from "./bemDb.js";
 import { portMediumOf, OA_PARENTS, type PortMedium } from "./epCatalogue.js";
@@ -380,6 +381,13 @@ export function substitute(asm: Assembly, id: string, to: { node: NodeKind; cls?
   if (n.ident) next.ident = n.ident;
   if (n.from) next.from = n.from;
   if (n.vent && (to.node === "exhaust" || to.node === "wholehouse")) next.vent = n.vent;
+  // THE CARD'S OWN SETTINGS (2026-11-30) carry to a card that takes them — the supplemental heater switched off between the water-to-air
+  // parents, the installed unit's record to a class that takes the same kind of record; the class's own fields stay behind, named
+  const carried: SystemFields = {};
+  const f0 = n.fields ?? {};
+  if (f0[SUPPLEMENTAL_FIELD] !== undefined && /^AirLoopHVAC:Unitary/.test(n.cls ?? "") && /^AirLoopHVAC:Unitary/.test(to.cls ?? "")) carried[SUPPLEMENTAL_FIELD] = f0[SUPPLEMENTAL_FIELD]!;
+  if (typeof f0[EQUIPMENT_FIELD] === "string" && n.cls && to.cls && kindsForClass(n.cls).some((k) => kindsForClass(to.cls!).includes(k))) carried[EQUIPMENT_FIELD] = f0[EQUIPMENT_FIELD]!;
+  if (Object.keys(carried).length) next.fields = carried;
   const { map, drops } = rehang(lines, portsOfNode(next, cat));
   const dropIds = new Set(drops.map((d) => d.edge.id));
   const edges = asm.edges.filter((e) => !dropIds.has(e.id)).map((e) => {
@@ -392,7 +400,7 @@ export function substitute(asm: Assembly, id: string, to: { node: NodeKind; cls?
   });
   return {
     asm: { ...asm, nodes: asm.nodes.map((x) => (x.id === id ? next : x)), edges },
-    dropped: drops, fieldsDropped: Object.keys(n.fields ?? {}), attachmentsDropped: [...(n.attached ?? [])],
+    dropped: drops, fieldsDropped: Object.keys(n.fields ?? {}).filter((k) => !(k in carried)), attachmentsDropped: [...(n.attached ?? [])],
   };
 }
 export function moveNode(asm: Assembly, id: string, x: number, y: number): Assembly {

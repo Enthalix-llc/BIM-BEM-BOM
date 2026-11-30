@@ -28,6 +28,8 @@ import type { Source } from "./bemIdf.js";
 import { sanitizeIdfName } from "./bemIdf.js";
 import { TERMINAL_MIN_FRACTION } from "./assembly.js";
 import type { LoopFluid } from "./loopFluid.js";
+import type { WahpFit, FittedCurve } from "./equipmentFit.js";
+import type { PumpRecord, ErvRecord } from "./equipmentRecord.js";
 import { GHX_LAYOUT_FIELD, GHX_BOREHOLES_FIELD, GHX_GFUNCTIONS_FIELD, GHX_SIZING_YEAR, SLINKY_EXAMPLE, TRENCH_EXAMPLE, POND_EXAMPLE, SURFACE_EXAMPLE, HX_EXAMPLE, parsePairs, numOf } from "./componentForms.js";
 
 /** what the sheet compiles to for one ducted system (the ruling's own shape, `WiredAirLoop`, with the ruling's id) */
@@ -46,6 +48,8 @@ export interface GenPlantLoop {
   fluid?: LoopFluid | null;
   /** THE LOOP ΔT FOR FLOW SIZING (2026-10-08): typed on the pump card — Sizing:Plant's design temperature difference */
   dtK?: number;
+  /** THE INSTALLED PUMP(S) (2026-11-30): the pump card's equipment record — its power from the nameplate, not autosized */
+  pumpRecord?: PumpRecord;
 }
 
 const dataset: Source = "dataset", code: Source = "code-default";
@@ -124,6 +128,12 @@ export function objectOf(schema: EpSchema, cls: string, name: string, ruled: Sys
   return { ...rawObject(cls, name, entries), minFields: c.minFields };
 }
 
+/** the fields an equipment record gave (2026-11-30) carry its source — the census reads them as the installed unit's, not a stated default */
+export function markRecord(o: ResolvedObject, keys: string[]): void {
+  const k = new Set(keys);
+  for (const f of o.fields) if (k.has(f.key) && f.source !== "user" && f.value !== "") f.source = "record";
+}
+
 /** ONE FLUID LOOP: the pump on the supply inlet branch, each producer on its own branch, a bypass and an outlet pipe each
  *  side, gathered by a splitter and a mixer — the shape GSHPSimple-GLHE.idf and HeatPumpWaterToAirEquationFit.idf both use */
 export function generateLoop(schema: EpSchema, L: GenPlantLoop): { objects: ResolvedObject[]; refused: string[] } {
@@ -146,11 +156,22 @@ export function generateLoop(schema: EpSchema, L: GenPlantLoop): { objects: Reso
   }
   out.push(...pumpExtra);
   // the pump is the supply inlet branch; a fluid loop without one cannot move water (the user's own QA rule)
+  // THE INSTALLED PUMP(S) (2026-11-30): the nameplate's power at the pump's top of range, the count of pumps in the flow centre summed; a
+  // variable-speed pump's power follows the affinity law (the cube of the flow), a fixed-speed pump draws its stated power whenever it runs.
+  // The flow stays the loop's: the coils' own rated water flows (their record) size it
+  const PR = L.pumpRecord;
+  const pumpGiven: Record<string, string | number> = PR ? {
+    design_power_consumption: PR.count * PR.each.maxW,
+    ...(L.pump.cls === "Pump:VariableSpeed" ? { coefficient_1_of_the_part_load_performance_curve: 0, coefficient_2_of_the_part_load_performance_curve: 0, coefficient_3_of_the_part_load_performance_curve: 0, coefficient_4_of_the_part_load_performance_curve: 1 } : {}),
+  } : {};
+  if (PR && PR.control === "variable" && L.pump.cls !== "Pump:VariableSpeed") refused.push(`${id}: the pump record ${PR.key} is a variable-speed pump and the card is ${L.pump.cls} — change the card to Pump:VariableSpeed`);
   const pumpObj = objectOf(schema, L.pump.cls, `${id} Pump`, pumpFields, {
     inlet_node_name: nodes.supplyIn(id), outlet_node_name: nodes.pumpOut(id),
     design_flow_rate: "autosize", design_maximum_flow_rate: "autosize", design_pump_head: 179352, design_power_consumption: "autosize",
     design_minimum_flow_rate: 0, motor_efficiency: 0.9, pump_control_type: "Intermittent", fraction_of_motor_inefficiencies_to_fluid_stream: 0,
+    ...pumpGiven,
   });
+  if (pumpObj && PR) markRecord(pumpObj, Object.keys(pumpGiven));
   if (pumpObj) out.push(pumpObj); else refused.push(`${L.pump.cls} is not in the schema`);
   const supplyBranches = [`${id} Supply Inlet Branch`];
   out.push(branch(`${id} Supply Inlet Branch`, L.pump.cls, `${id} Pump`, nodes.supplyIn(id), nodes.pumpOut(id)));
@@ -383,7 +404,7 @@ export function groundHeatExchanger(schema: EpSchema, loopId: string, name: stri
 
 /** ONE AIR LOOP: the parent on its supply branch, a terminal per zone through the supply path, the zones' return through the
  *  return path. Without an outdoor-air system the loop's supply inlet and its demand outlet are ONE node — the return. */
-export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: VsSet } = {}): { objects: ResolvedObject[]; refused: string[]; waterBranches: GenPlantLoop["demand"]; usesVs: boolean; usesEquationFit: boolean; oaSpec?: string } {
+export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: VsSet; erv?: ErvRecord } = {}): { objects: ResolvedObject[]; refused: string[]; waterBranches: GenPlantLoop["demand"]; usesVs: boolean; usesEquationFit: boolean; oaSpec?: string } {
   const out: ResolvedObject[] = [], refused: string[] = [];
   const id = sanitizeIdfName(A.id);
   const waterBranches: GenPlantLoop["demand"] = [];
@@ -414,6 +435,9 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
   // the parts, emitted BEFORE the parent that names them: the writer resolves a reference through the names it has emitted
   const fanName = `${id} Supply Fan`, coolName = `${id} Cooling Coil`, heatName = `${id} Heating Coil`, suppName = `${id} Supplemental Coil`;
   const [c1, c2, c3, c4, c5] = FAN_VV_EXAMPLE.coefficients;
+  // THE INSTALLED UNIT'S BLOWER (2026-11-30): its most air at the record's rule's pressure there and the rule's efficiency, the power with
+  // the cube of the airflow (a fixed duct) — on Fan:OnOff the speed-ratio curve, on Fan:VariableVolume the cubic's coefficients
+  const U = sets.vs?.unit;
   const fan = objectOf(schema, A.fan.cls, fanName, A.fan.fields, {
     availability_schedule_name: "", air_inlet_node_name: parentIn, air_outlet_node_name: nodes.fanOut(id),
     fan_total_efficiency: 0.7, pressure_rise: 600, maximum_flow_rate: "autosize", motor_efficiency: 0.9, motor_in_airstream_fraction: 1,
@@ -422,7 +446,14 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
     // Fan:VariableVolume (the SetPoint shape's fan, 2026-09-13): the power curve and the minimum fraction of the engine's own VAV example
     fan_power_minimum_flow_rate_input_method: "Fraction", fan_power_minimum_flow_fraction: FAN_VV_EXAMPLE.minimumFlowFraction,
     fan_power_coefficient_1: c1, fan_power_coefficient_2: c2, fan_power_coefficient_3: c3, fan_power_coefficient_4: c4, fan_power_coefficient_5: c5,
+    ...(U ? {
+      fan_total_efficiency: U.fan.efficiency, pressure_rise: sig(U.fan.pressurePa), maximum_flow_rate: sig(U.fan.maxM3s), design_maximum_air_flow_rate: sig(U.fan.maxM3s), design_pressure_rise: sig(U.fan.pressurePa),
+      design_electric_power_consumption: sig(U.fan.maxM3s * U.fan.pressurePa / U.fan.efficiency), motor_efficiency: 1,
+      fan_power_minimum_flow_fraction: sig(U.fan.minFraction), fan_power_coefficient_1: 0, fan_power_coefficient_2: 0, fan_power_coefficient_3: 0, fan_power_coefficient_4: 1, fan_power_coefficient_5: 0,
+      fan_power_ratio_function_of_speed_ratio_curve_name: `${U.key} fan cube`,
+    } : {}),
   });
+  if (fan && U) markRecord(fan, ["fan_total_efficiency", "pressure_rise", "maximum_flow_rate", "design_maximum_air_flow_rate", "design_pressure_rise", "design_electric_power_consumption", "fan_power_minimum_flow_fraction", "fan_power_coefficient_1", "fan_power_coefficient_2", "fan_power_coefficient_3", "fan_power_coefficient_4", "fan_power_coefficient_5", "fan_power_ratio_function_of_speed_ratio_curve_name"]);
   if (fan) out.push(fan); else refused.push(`${A.fan.cls} is not in the schema`);
   // the cooling coil: its nodes, then EITHER the dataset-rated single-speed set (EquationFit) OR the example's speed set (variable
   // speed) with the nominal level's capacity and flows left to the engine to size
@@ -434,7 +465,9 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
   };
   const cool = objectOf(schema, A.cooling.cls, coolName, A.cooling.fields, isVs(A.cooling.cls) ? {
     ...coolNodes, ...(sets.vs?.cooling ?? {}),
-    gross_rated_total_cooling_capacity_at_selected_nominal_speed_level: "autosize", rated_air_flow_rate_at_selected_nominal_speed_level: "autosize", rated_water_flow_rate_at_selected_nominal_speed_level: "autosize",
+    gross_rated_total_cooling_capacity_at_selected_nominal_speed_level: U ? sig(U.nominal.cooling.capW) : "autosize",
+    rated_air_flow_rate_at_selected_nominal_speed_level: U ? sig(U.nominal.cooling.airM3s) : "autosize",
+    rated_water_flow_rate_at_selected_nominal_speed_level: U ? sig(U.nominal.cooling.waterM3s) : "autosize",
   } : {
     ...coolNodes,
     rated_air_flow_rate: "autosize", rated_water_flow_rate: "autosize",
@@ -444,6 +477,7 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
     rated_entering_water_temperature: GLHP_RATED.coolWaterC, rated_entering_air_dry_bulb_temperature: GLHP_RATED.coolAirDbC,
     rated_entering_air_wet_bulb_temperature: GLHP_RATED.coolAirWbC, gross_rated_cooling_cop: GLHP_RATED.coolCop,
   });
+  if (cool && U && isVs(A.cooling.cls)) markRecord(cool, Object.keys({ ...sets.vs?.cooling, gross_rated_total_cooling_capacity_at_selected_nominal_speed_level: 1, rated_air_flow_rate_at_selected_nominal_speed_level: 1, rated_water_flow_rate_at_selected_nominal_speed_level: 1 }));
   if (cool) out.push(cool); else refused.push(`${A.cooling.cls} is not in the schema`);
   const heatNodes: Record<string, string | number> = {
     air_inlet_node_name: nodes.coolOut(id), air_outlet_node_name: nodes.heatOut(id),
@@ -453,7 +487,9 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
   };
   const heat = objectOf(schema, A.heating.cls, heatName, A.heating.fields, isVs(A.heating.cls) ? {
     ...heatNodes, ...(sets.vs?.heating ?? {}),
-    rated_heating_capacity_at_selected_nominal_speed_level: "autosize", rated_air_flow_rate_at_selected_nominal_speed_level: "autosize", rated_water_flow_rate_at_selected_nominal_speed_level: "autosize",
+    rated_heating_capacity_at_selected_nominal_speed_level: U ? sig(U.nominal.heating.capW) : "autosize",
+    rated_air_flow_rate_at_selected_nominal_speed_level: U ? sig(U.nominal.heating.airM3s) : "autosize",
+    rated_water_flow_rate_at_selected_nominal_speed_level: U ? sig(U.nominal.heating.waterM3s) : "autosize",
   } : {
     ...heatNodes,
     rated_air_flow_rate: "autosize", rated_water_flow_rate: "autosize", gross_rated_heating_capacity: "autosize",
@@ -462,7 +498,10 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
     rated_entering_water_temperature: GLHP_RATED.heatWaterC, rated_entering_air_dry_bulb_temperature: GLHP_RATED.heatAirDbC,
     gross_rated_heating_cop: GLHP_RATED.heatCop, ratio_of_rated_heating_capacity_to_rated_cooling_capacity: GLHP_RATED.heatToCoolCapacityRatio,
   });
+  if (heat && U && isVs(A.heating.cls)) markRecord(heat, Object.keys({ ...sets.vs?.heating, rated_heating_capacity_at_selected_nominal_speed_level: 1, rated_air_flow_rate_at_selected_nominal_speed_level: 1, rated_water_flow_rate_at_selected_nominal_speed_level: 1 }));
   if (heat) out.push(heat); else refused.push(`${A.heating.cls} is not in the schema`);
+  // a record is a speed set: the single-speed coils cannot take it
+  if (U && (!isVs(A.cooling.cls) || !isVs(A.heating.cls))) refused.push(`${A.id} names the equipment record ${U.key}, a speed set — its coils must be the variable-speed ones (Coil:*:WaterToAirHeatPump:VariableSpeedEquationFit)`);
   const supp = A.supplemental ? objectOf(schema, A.supplemental.cls, suppName, A.supplemental.fields, {
     // switched off (user, 2026-10-02: "the units specifically exclude electric supplemental heat"): never available AND 0 W — autosized,
     // the engine sized a heater the unit does not have and the sizing reports listed it (660–2,233 W on _House, 0.0 kWh drawn)
@@ -490,8 +529,12 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
     cooling_supply_air_flow_rate_method: "SupplyAirFlowRate", cooling_supply_air_flow_rate: "autosize",
     heating_supply_air_flow_rate_method: "SupplyAirFlowRate", heating_supply_air_flow_rate: "autosize",
     no_load_supply_air_flow_rate_method: "SupplyAirFlowRate", no_load_supply_air_flow_rate: "autosize",
+    // the installed unit's own airflows (2026-11-30): its top cooling and heating speeds, the no-load its lowest
+    ...(U ? { supply_air_flow_rate: sig(Math.max(U.supply.coolingM3s, U.supply.heatingM3s)), cooling_supply_air_flow_rate: sig(U.supply.coolingM3s),
+      heating_supply_air_flow_rate: sig(U.supply.heatingM3s), no_load_supply_air_flow_rate: sig(U.supply.noLoadM3s) } : {}),
   };
   const parent = objectOf(schema, A.parent, id, A.fields, parentGiven);
+  if (parent && U) markRecord(parent, ["supply_air_flow_rate", "cooling_supply_air_flow_rate", "heating_supply_air_flow_rate", "no_load_supply_air_flow_rate"]);
   if (parent) out.push(parent); else refused.push(`${A.parent} is not in the schema`);
   // THE HUMIDISTAT for CoolReheat (2026-09-14): in the control zone, humidifying 0 % (no humidifier in the unit), dehumidifying at the
   // card's setpoint or the engine's own example's (HeatPumpWaterToAirWithRHControl.idf, its dehumidifying schedule's first block: 50 %)
@@ -577,7 +620,7 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
     out.push(rawObject("ZoneHVAC:AirDistributionUnit", `${z} ADU`, [["name", `${z} ADU`, code],
       ["air_distribution_unit_outlet_node_name", nodes.zoneInlet(z), code], ["air_terminal_object_type", t.cls, dataset], ["air_terminal_name", `${z} Terminal`, code]]));
     const q = ervs?.[t.zone];
-    const erv = A.oa && q !== undefined && q > 0 ? standaloneErv(schema, A.oa.core, `${z} ERV`, q, A.oa.cardName) : null;
+    const erv = A.oa && q !== undefined && q > 0 ? standaloneErv(schema, A.oa.core, `${z} ERV`, q, A.oa.cardName, sets.erv) : null;
     if (erv) { out.push(...erv.objects); refused.push(...erv.refused); }
     out.push(rawObject("ZoneHVAC:EquipmentList", `${z} Equipment`, [["name", `${z} Equipment`, code], ["load_distribution_scheme", "SequentialLoad", dataset],
       ["zone_equipment_object_type", "ZoneHVAC:AirDistributionUnit", dataset], ["zone_equipment_name", `${z} ADU`, code],
@@ -613,29 +656,48 @@ export { HX_EXAMPLE };
  *  supply fan → the zone; the zone's exhaust → the core → the exhaust fan → outdoors, balanced, on the card's own availability schedule.
  *  The card's effectiveness as typed; its electric power, scaled to this zone's share of the rated flow, is the two fans' (half each,
  *  the pressure rise back-solved at the example's 0.6 total efficiency), the core itself drawing none — the power counted once. */
-export function standaloneErv(schema: EpSchema, core: { cls: string; fields?: SystemFields }, name: string, q: number, card?: string): { objects: ResolvedObject[]; refused: string[]; name: string; supplyNode: string; exhaustNode: string } {
+/** THE INSTALLED ERV'S CERTIFIED ROWS at a flow (2026-11-30, its HVI listing per CSA C439): the power and the recovery efficiencies
+ *  interpolated between the rows that bracket it, held at the nearest row outside them (never extrapolated), the words saying which */
+export function ervAt(rec: ErvRecord, cfm: number): { w: number; sre: number; nmt: number | null; words: string } {
+  const rows = [...rec.heating].sort((a, b) => a.cfm - b.cfm);
+  const lo = [...rows].reverse().find((r) => r.cfm <= cfm) ?? rows[0]!, hi = rows.find((r) => r.cfm >= cfm) ?? rows[rows.length - 1]!;
+  const t = hi.cfm === lo.cfm ? 0 : (cfm - lo.cfm) / (hi.cfm - lo.cfm);
+  const mix = (a: number, b: number): number => a + (b - a) * t;
+  const nmt = lo.nmt !== undefined && hi.nmt !== undefined ? mix(lo.nmt, hi.nmt) : null;
+  const held = cfm < rows[0]!.cfm || cfm > rows[rows.length - 1]!.cfm;
+  return { w: mix(lo.w, hi.w), sre: mix(lo.sre, hi.sre), nmt,
+    words: `${rec.make} ${rec.model} at ${cfm.toFixed(0)} cfm: ${held ? `held at its ${(cfm < rows[0]!.cfm ? rows[0]! : rows[rows.length - 1]!).cfm} cfm row (outside the certified rows)` : lo.cfm === hi.cfm ? `its ${lo.cfm} cfm row` : `between its ${lo.cfm} and ${hi.cfm} cfm rows`} — ${mix(lo.w, hi.w).toFixed(0)} W, sensible recovery ${(mix(lo.sre, hi.sre) * 100).toFixed(0)} %${nmt !== null ? `, moisture transfer ${(nmt * 100).toFixed(0)} %` : ""} (heating, 32 °F; the cooling side taken the same — the listing states only a total for cooling)` };
+}
+
+export function standaloneErv(schema: EpSchema, core: { cls: string; fields?: SystemFields }, name: string, q: number, card?: string, rec?: ErvRecord): { objects: ResolvedObject[]; refused: string[]; name: string; supplyNode: string; exhaustNode: string } {
   const out: ResolvedObject[] = [], refused: string[] = [];
   const f = core.fields ?? {};
   const rated = typeof f.nominal_supply_air_flow_rate === "number" ? f.nominal_supply_air_flow_rate : q;
-  const watts = typeof f.nominal_electric_power === "number" ? f.nominal_electric_power * (q / rated) : 0;
+  // the installed unit's certified power and recovery at the card's own rated flow (its record), else the card's typed power
+  const at = rec ? ervAt(rec, rated / CFM_M3S_ERV) : null;
+  const watts = at ? at.w * (q / rated) : typeof f.nominal_electric_power === "number" ? f.nominal_electric_power * (q / rated) : 0;
   const eff = 0.6, dp = watts > 0 ? (watts / 2) * eff / q : 0;
   const sched = typeof f.availability_schedule_name === "string" ? f.availability_schedule_name : "";
   // the card's schedule (a marker, `@schedule:file|name`) on the fans and the unit as on the core — the writer resolves it
   const schedRuled: SystemFields | undefined = sched ? { availability_schedule_name: sched } : undefined;
   const n = { oa: `${name} OA Node`, supFanIn: `${name} Sup Fan Inlet`, supply: `${name} Supply Node`, zoneEx: `${name} Zone Exhaust Node`, exFanIn: `${name} Exh Fan Inlet`, exOut: `${name} Exh Outlet Node` };
   out.push(rawObject("OutdoorAir:NodeList", `${name} outdoor air nodes`, [["node_or_nodelist_name_1", n.oa, code]]));
-  const hx = objectOf(schema, core.cls, `${name} Core`, { ...f, nominal_supply_air_flow_rate: q, nominal_electric_power: 0 }, {
+  const recEff: SystemFields = at ? { sensible_effectiveness_at_100_heating_air_flow: Number(at.sre.toFixed(3)), sensible_effectiveness_at_100_cooling_air_flow: Number(at.sre.toFixed(3)),
+    ...(at.nmt !== null ? { latent_effectiveness_at_100_heating_air_flow: Number(at.nmt.toFixed(3)), latent_effectiveness_at_100_cooling_air_flow: Number(at.nmt.toFixed(3)) } : {}) } : {};
+  const hx = objectOf(schema, core.cls, `${name} Core`, { ...f, ...recEff, nominal_supply_air_flow_rate: q, nominal_electric_power: 0 }, {
     availability_schedule_name: "", sensible_effectiveness_at_100_heating_air_flow: HX_EXAMPLE.sensible, latent_effectiveness_at_100_heating_air_flow: HX_EXAMPLE.latent,
     sensible_effectiveness_at_100_cooling_air_flow: HX_EXAMPLE.sensible, latent_effectiveness_at_100_cooling_air_flow: HX_EXAMPLE.latent,
     supply_air_inlet_node_name: n.oa, supply_air_outlet_node_name: n.supFanIn, exhaust_air_inlet_node_name: n.zoneEx, exhaust_air_outlet_node_name: n.exFanIn,
     supply_air_outlet_temperature_control: "No", heat_exchanger_type: "Plate", frost_control_type: "None", economizer_lockout: "No",
   });
+  if (hx && at) markRecord(hx, Object.keys(recEff));
   if (hx) out.push(hx); else refused.push(`${core.cls} is not in the schema`);
   const fan = (fname: string, inN: string, outN: string, inAir: number): void => {
     const o = objectOf(schema, "Fan:OnOff", fname, schedRuled, {
       fan_total_efficiency: eff, pressure_rise: Number(dp.toPrecision(6)), maximum_flow_rate: q, motor_efficiency: 1,
       motor_in_airstream_fraction: inAir, air_inlet_node_name: inN, air_outlet_node_name: outN, end_use_subcategory: card ? sanitizeIdfName(card) : "Ventilation",
     });
+    if (o && at) markRecord(o, ["pressure_rise"]);
     if (o) out.push(o); else refused.push("Fan:OnOff is not in the schema");
   };
   fan(`${name} Sup Fan`, n.supFanIn, n.supply, 1);
@@ -837,7 +899,78 @@ export function setPointControl(schema: EpSchema, A: GenAirLoop, id: string, loo
   if (!zones.length) refused.push(`${A.id} is SetPoint-controlled and no zone it feeds has its thermostat on — the arbiter has no demand to read; switch a Zone's T on`);
   return { objects: out, refused };
 }
-export interface VsSet { cooling: Record<string, string> | null; heating: Record<string, string> | null; curves: ResolvedObject[]; missing: string[]; citation: string }
+export interface VsSet {
+  cooling: Record<string, string> | null; heating: Record<string, string> | null; curves: ResolvedObject[]; missing: string[]; citation: string;
+  /** AN INSTALLED UNIT'S OWN SET (2026-11-30, the equipment record): the nominal speed stated, not autosized; the blower by the record's
+   *  rule; the unit's supply flows — the coils, the fan and the parent all written from the record */
+  unit?: { key: string; words: string; nominal: { cooling: { capW: number; airM3s: number; waterM3s: number }; heating: { capW: number; airM3s: number; waterM3s: number } };
+    fan: WahpFit["fan"]; supply: WahpFit["supply"] };
+}
+const sig = (x: number): string => String(Number(x.toPrecision(6)));
+const CFM_M3S_ERV = 0.00047194745;
+/** a fitted curve as the engine's object, its source the record */
+export function curveObject(c: FittedCurve): ResolvedObject {
+  const rec: Source = "record";
+  const k = c.c.map((x) => sig(x));
+  return c.cls === "Curve:Biquadratic"
+    ? rawObject(c.cls, c.name, [["name", c.name, rec], ["coefficient1_constant", k[0]!, rec], ["coefficient2_x", k[1]!, rec], ["coefficient3_x_2", k[2]!, rec],
+        ["coefficient4_y", k[3]!, rec], ["coefficient5_y_2", k[4]!, rec], ["coefficient6_x_y", k[5]!, rec],
+        ["minimum_value_of_x", sig(c.xMin), rec], ["maximum_value_of_x", sig(c.xMax), rec], ["minimum_value_of_y", sig(c.yMin ?? c.xMin), rec], ["maximum_value_of_y", sig(c.yMax ?? c.xMax), rec]])
+    : rawObject(c.cls, c.name, [["name", c.name, rec], ["coefficient1_constant", k[0]!, rec], ["coefficient2_x", k[1]!, rec], ["coefficient3_x_2", k[2]!, rec],
+        ["minimum_value_of_x", sig(c.xMin), rec], ["maximum_value_of_x", sig(c.xMax), rec]]);
+}
+/** THE UNIT'S SPEED SET from its fit (2026-11-30): the speeds the record's tables give (lowest first), each with its own six curves; the
+ *  cycling fields, the part-load fraction curve and the waste-heat fraction and curve — which no catalog states — the engine's own
+ *  example's, copied under the unit's name; the blower's cube law a Curve:Exponent */
+export function vsFromFit(fit: WahpFit, example: VsSet | null, words: string): VsSet {
+  const ex = example?.cooling ?? {}, exH = example?.heating ?? {};
+  const plfName = `${fit.key} PLF`, wasteName = `${fit.key} waste heat`, cubeName = `${fit.key} fan cube`;
+  const copied: ResolvedObject[] = [];
+  const copy = (from: string | undefined, to: string): void => {
+    const o = example?.curves.find((c) => c.name === from);
+    if (o) copied.push({ ...o, name: to, fields: o.fields.map((f, i) => (i === 0 ? { ...f, value: to } : f)) });
+  };
+  copy(ex.energy_part_load_fraction_curve_name, plfName);
+  copy(ex.speed_1_waste_heat_function_of_temperature_curve_name, wasteName);
+  const waste = ex.speed_1_reference_unit_waste_heat_fraction_of_input_power_at_rated_conditions ?? "0";
+  const cool: Record<string, string> = {
+    number_of_speeds: String(fit.cooling.length), nominal_speed_level: String(fit.cooling.length),
+    ...Object.fromEntries(["nominal_time_for_condensate_to_begin_leaving_the_coil", "initial_moisture_evaporation_rate_divided_by_steady_state_ac_latent_capacity",
+      "maximum_cycling_rate", "latent_capacity_time_constant", "fan_delay_time", "flag_for_using_hot_gas_reheat_0_or_1"].filter((k) => ex[k] !== undefined).map((k) => [k, ex[k]!])),
+    energy_part_load_fraction_curve_name: plfName,
+  };
+  fit.cooling.forEach((sp, i) => {
+    const n = `speed_${i + 1}_`;
+    Object.assign(cool, {
+      [`${n}reference_unit_gross_rated_total_cooling_capacity`]: sig(sp.capW), [`${n}reference_unit_gross_rated_sensible_heat_ratio`]: sig(sp.shr ?? 0.75),
+      [`${n}reference_unit_gross_rated_cooling_cop`]: sig(sp.cop), [`${n}reference_unit_rated_air_flow_rate`]: sig(sp.airM3s), [`${n}reference_unit_rated_water_flow_rate`]: sig(sp.waterM3s),
+      [`${n}total_cooling_capacity_function_of_temperature_curve_name`]: sp.capFT, [`${n}total_cooling_capacity_function_of_air_flow_fraction_curve_name`]: sp.capFAir,
+      [`${n}total_cooling_capacity_function_of_water_flow_fraction_curve_name`]: sp.capFWater, [`${n}energy_input_ratio_function_of_temperature_curve_name`]: sp.eirFT,
+      [`${n}energy_input_ratio_function_of_air_flow_fraction_curve_name`]: sp.eirFAir, [`${n}energy_input_ratio_function_of_water_flow_fraction_curve_name`]: sp.eirFWater,
+      [`${n}reference_unit_waste_heat_fraction_of_input_power_at_rated_conditions`]: waste, [`${n}waste_heat_function_of_temperature_curve_name`]: wasteName,
+    });
+  });
+  const heat: Record<string, string> = { number_of_speeds: String(fit.heating.length), nominal_speed_level: String(fit.heating.length), energy_part_load_fraction_curve_name: plfName };
+  fit.heating.forEach((sp, i) => {
+    const n = `speed_${i + 1}_`;
+    Object.assign(heat, {
+      [`${n}reference_unit_gross_rated_heating_capacity`]: sig(sp.capW), [`${n}reference_unit_gross_rated_heating_cop`]: sig(sp.cop),
+      [`${n}reference_unit_rated_air_flow_rate`]: sig(sp.airM3s), [`${n}reference_unit_rated_water_flow_rate`]: sig(sp.waterM3s),
+      [`${n}heating_capacity_function_of_temperature_curve_name`]: sp.capFT, [`${n}total_heating_capacity_function_of_air_flow_fraction_curve_name`]: sp.capFAir,
+      [`${n}heating_capacity_function_of_water_flow_fraction_curve_name`]: sp.capFWater, [`${n}energy_input_ratio_function_of_temperature_curve_name`]: sp.eirFT,
+      [`${n}energy_input_ratio_function_of_air_flow_fraction_curve_name`]: sp.eirFAir, [`${n}energy_input_ratio_function_of_water_flow_fraction_curve_name`]: sp.eirFWater,
+      [`${n}reference_unit_waste_heat_fraction_of_input_power_at_rated_conditions`]: exH.speed_1_reference_unit_waste_heat_fraction_of_input_power_at_rated_conditions ?? waste,
+      [`${n}waste_heat_function_of_temperature_curve_name`]: wasteName,
+    });
+  });
+  const topC = fit.cooling[fit.cooling.length - 1]!, topH = fit.heating[fit.heating.length - 1]!;
+  const cube = rawObject("Curve:Exponent", cubeName, [["name", cubeName, "record"], ["coefficient1_constant", "0", "record"], ["coefficient2_constant", "1", "record"], ["coefficient3_constant", "3", "record"],
+    ["minimum_value_of_x", "0", "record"], ["maximum_value_of_x", "1", "record"]]);
+  return {
+    cooling: cool, heating: heat, curves: [...fit.curves.map(curveObject), ...copied, cube], missing: [], citation: words,
+    unit: { key: fit.key, words, nominal: { cooling: { capW: topC.capW, airM3s: topC.airM3s, waterM3s: topC.waterM3s }, heating: { capW: topH.capW, airM3s: topH.airM3s, waterM3s: topH.waterM3s } }, fan: fit.fan, supply: fit.supply },
+  };
+}
 export function variableSpeedSet(schema: EpSchema, objects: Array<{ cls: string; name: string; fields: string[]; file?: string }>): VsSet {
   const keyed = (cls: string, name: string): Record<string, string> | null => {
     const o = objects.find((x) => x.cls === cls && x.name === name), c = schema.classOf(cls);

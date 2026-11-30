@@ -405,7 +405,7 @@ export function buildModel(rawInput: BemInput, ledger: BemLedger | null, weather
     }
     const edition = ieccFor(countyZone?.zone || undefined, energyCodeIdOf(ledger?.site?.energyCode)).edition;
     dhw = compilePlumbing(plumbAsm, [...roomZone.keys()], edition.base || edition.id, gains.nocc, bedroomMarksOf(ledger?.gains));
-    const w = writeDhw(dhw, schema, sys, roomZone, (z) => ledger?.zones?.[z]?.conditioned ?? isConditioned(z), { hotWater: sched.map.get("hot-water")?.profile ?? null, domestic: sched.map.get("domestic-water")?.profile ?? null, mains: mainsCorrelation(weather?.header ?? null) });
+    const w = writeDhw(dhw, schema, sys, roomZone, (z) => ledger?.zones?.[z]?.conditioned ?? isConditioned(z), { hotWater: sched.map.get("hot-water")?.profile ?? null, domestic: sched.map.get("domestic-water")?.profile ?? null, mains: mainsCorrelation(weather?.header ?? null), library: library?.objects ?? [] });
     if (w.wellRow) sys.list.unshift(w.wellRow);
     if (w.row) sys.list.unshift(w.row);
     sys.unresolved.push(...w.refused.map((x) => `PLUMBING: ${x}`));

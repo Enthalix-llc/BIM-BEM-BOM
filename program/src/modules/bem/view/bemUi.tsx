@@ -12,7 +12,7 @@ import { LENSES, RAMP_CSS, type Lens, type Legend } from "../core/bemPaint.js";
 /** THE COLOUR IS THE SOURCE (the tab review, 2026-09-15): the file plain, a dataset teal, a code default blue, the user amber — and a
  *  value with NO source (a count, a computed sun angle, a name) carries no colour at all, never the code default's blue */
 export const srcClass = (s: Source | string | null | undefined): string =>
-  s === "user" ? "src-user" : s === "file" ? "src-file" : s === "dataset" ? "src-dataset" : s === "code-default" || s === "code" ? "src-code" : "";
+  s === "user" || s === "record" ? "src-user" : s === "file" ? "src-file" : s === "dataset" ? "src-dataset" : s === "code-default" || s === "code" ? "src-code" : "";
 
 export function KV(p: { k: string; v: React.ReactNode; src?: Source | string | null; title?: string }): React.ReactElement {
   return <div className="kv" title={p.title}><span>{p.k}</span><b className={srcClass(p.src)}>{p.v}</b></div>;

@@ -127,6 +127,7 @@ import { SCHEDULE_FILES, parseScheduleObjects, profileFor, readProfiles, fitsRol
 import { ScheduleCalendar, type CalAt } from "./modules/bem/view/ScheduleCalendar.js";
 import { ScheduleEditor, type EditorSave, type CalMode } from "./modules/bem/view/ScheduleEditor.js";
 import { USER_SCHEDULE_FILE, readUserFile, writeUserFile, withUserSchedules, withProjectCopies, copyTextOf } from "./modules/bem/core/scheduleEdit.js";
+import { EQUIPMENT_FILE, readEquipmentFile, recordObject, type EquipmentFile } from "./modules/bem/core/equipmentRecord.js";
 import type { ScheduleProfile } from "./modules/bem/core/schedules.js";
 import type { IdfObject } from "./modules/bem/core/idfLib.js";
 import { RunGraphs, RunGraphFrame, RUN_GRAPH_DEFAULT, type RunGraphState } from "./modules/bem/view/RunGraphs.js";
@@ -864,6 +865,8 @@ export function App(): React.ReactElement {
   // user's own library file (data/schedules-user.idf, every project), read with the engine's files and written on a save
   const [schedDraft, setSchedDraft] = useState<ScheduleProfile | null>(null);
   const userSchedRef = useRef<{ objects: IdfObject[]; notes: Map<string, string> }>({ objects: [], notes: new Map() });
+  /** the project's equipment records as read (2026-11-30): the cards' select lists them, a refused record is named */
+  const equipRef = useRef<EquipmentFile>({ records: [], refused: [], problem: null });
   const [userSchedV, setUserSchedV] = useState(0);
   // YOUR holiday lists and seasons (data/calendars-user.json, every project), and what the calendar shows while the
   // editor's Holiday or Seasonal button is picked
@@ -1135,7 +1138,11 @@ export function App(): React.ReactElement {
           const mine = readUserFile(await window.bem.readDataFile(USER_SCHEDULE_FILE).then((b) => (b ? new TextDecoder().decode(b) : null), () => null));
           userSchedRef.current = mine;
           setUserCal(readUserCalendars(await window.bem.readDataFile(USER_CALENDAR_FILE).then((b) => (b ? new TextDecoder().decode(b) : null), () => null)));
-          libRef.current = files.length ? withUserSchedules(parseLibrary(files, [...sched, ...curves]), mine.objects) : null;
+          // THE INSTALLED EQUIPMENT (2026-11-30): the project's equipment records (library/equipment.json) join the library, so a card
+          // naming one is written from it and an Apply commits the record into idf.db with the rest
+          const equip = readEquipmentFile(await window.bem.readDataFile(EQUIPMENT_FILE).then((b) => (b ? new TextDecoder().decode(b) : null), () => null));
+          equipRef.current = equip;
+          libRef.current = files.length ? withUserSchedules(parseLibrary(files, [...sched, ...curves, ...equip.records.map(recordObject)]), mine.objects) : null;
           setUserSchedV((v) => v + 1);
           setLibCensus(libRef.current ? formatLibraryCensus(libRef.current) : "");
           if (libRef.current) await loadMaterialsRef.current(files);
@@ -5709,7 +5716,7 @@ export function App(): React.ReactElement {
               onShow={(ids) => { const s2 = new Set(ids); selMepRef.current = s2; setSelMep(s2); setSysView("model"); }} ioRef={ioRef} />
           )}
           {tab === "bem-systems" && MAIN_OF[sysFocus] === "plumbing" && (
-            <PlumbingColumn bedroomMarks={appliedBedroomMarks} asm={plumbAsm} onChange={setPlumbAssembly} sel={plumbSel} onSel={setPlumbSel} compiled={plumbCompiled} rooms={plumbRooms} catalogueLabel={(c) => plumbCatalogue.of(c)?.label ?? c}
+            <PlumbingColumn equipment={equipRef.current.records} bedroomMarks={appliedBedroomMarks} asm={plumbAsm} onChange={setPlumbAssembly} sel={plumbSel} onSel={setPlumbSel} compiled={plumbCompiled} rooms={plumbRooms} catalogueLabel={(c) => plumbCatalogue.of(c)?.label ?? c}
               writtenNote={bemModel?.built.model.systems?.list.filter((s) => s.id === "DHW" || s.id === "DW").map((s) => s.note).join(" · ") || null}
               pending={plumbPending} onSave={() => { void savePlumbing(); }} onRevert={() => setSysStage((st) => { const n = { ...st }; const d = bemLedger?.systems?.dhw; if (d) n.dhw = d; else delete n.dhw; return n; })} busy={bemBusy || bemRunning}
               fileHeaters={fileHeaters} onFromFile={() => setPlumbAssembly(plumbFromFile(fileHeaters, new Map(plumbRooms.map((r) => [r.room, r.zone])), plumbRooms.filter((r) => r.conditioned).map((r) => r.room)))}
@@ -5719,7 +5726,7 @@ export function App(): React.ReactElement {
             sheet={MAIN_OF[sysFocus] === "plumbing" ? plumbItems : undefined} onPick={(n) => setPlumbSel(n)} />}
           {tab === "bem-systems" && MAIN_OF[sysFocus] === "mechanical" && <BemSystems draft={draftNote} sha={shaRef.current} onRestore={restoreSystems} model={bemModel}
             stage={sysStage} applied={bemLedger?.systems} onApply={applySystems} onRevert={() => setSysStage(bemLedger?.systems ?? {})} busy={bemBusy}
-            settings={{ runSizing: bem?.sizingDetails ?? null, asm, assign: asmAssign, onChange: setAssembly, sel: asmSel, onSel: setAsmSel, compiled: asmCompiled, schema: schemaRef.current, catalogue, model: bemModel, input: bemModel?.input ?? null, conditioned: asmConditioned, imperial, ioRef, ventilationScheduled: !!(schedStage.ventilation ?? bemLedger?.schedules?.ventilation), schedules: sysSchedules, availabilityRole: schedStage["hvac-availability"] ?? bemLedger?.schedules?.["hvac-availability"] ?? null }} />}
+            settings={{ runSizing: bem?.sizingDetails ?? null, asm, assign: asmAssign, onChange: setAssembly, sel: asmSel, onSel: setAsmSel, compiled: asmCompiled, schema: schemaRef.current, catalogue, model: bemModel, input: bemModel?.input ?? null, conditioned: asmConditioned, imperial, ioRef, ventilationScheduled: !!(schedStage.ventilation ?? bemLedger?.schedules?.ventilation), schedules: sysSchedules, availabilityRole: schedStage["hvac-availability"] ?? bemLedger?.schedules?.["hvac-availability"] ?? null, equipment: equipRef.current.records }} />}
           {tab === "bem-run" && (
             <BemRun structures={runStructures} onCosts={() => setTab("bom-ops")} model={bemModel} bem={bem} engine={bemEngine} idfReady={idfRowsRef.current.length > 0} running={bemRunning}
               lastLine={bemLog[bemLog.length - 1] ?? ""} validation={validation} lens={lens} legend={legend} imperial={imperial} stagedNote={runStagedNote}

@@ -14,6 +14,7 @@
 // error on the card, never a field). With nothing selected: what the sheet
 // compiles to and what it refuses.
 
+import { EQUIPMENT_FIELD, kindsForClass, recordWords, type EquipmentRecord } from "../core/equipmentRecord.js";
 import { useState } from "react";
 import type { EpSchema, EpField } from "../core/epSchema.js";
 import type { BemInput } from "../core/bemInput.js";
@@ -76,6 +77,32 @@ export interface SettingsProps {
   availabilityRole?: ScheduleRef | null;
   /** the latest run's sizing rows (2026-10-08): a unit heater's peak over the run shows on its card */
   runSizing?: import("../core/eplusSql.js").SizingDetail[] | null;
+  /** THE PROJECT'S EQUIPMENT RECORDS (2026-11-30, library/equipment.json): a card names the installed unit it is */
+  equipment?: EquipmentRecord[];
+}
+
+/** THE INSTALLED UNIT (2026-11-30, the user: "We need to record the correct equipment models in IDF"): a card names its equipment record —
+ *  the maker's published numbers the project holds — and the generator writes the unit from it in place of autosizing; none named, the
+ *  engine's example and its sizing stand, as the census says */
+export function InstalledUnit({ cls, value, records, onValue }: { cls: string; value: unknown; records: EquipmentRecord[] | undefined; onValue: (key: string | undefined) => void }): React.ReactElement | null {
+  const kinds = kindsForClass(cls);
+  if (!kinds.length) return null;
+  const fit = (records ?? []).filter((r) => kinds.includes(r.kind));
+  const cur = typeof value === "string" ? value : "";
+  const rec = fit.find((r) => r.key === cur);
+  const missing = !!cur && !rec;
+  return (
+    <div className="sysZones" title={rec ? `${recordWords(rec)} — ${rec.sources.map((x) => [x.title, x.doc, x.edition].filter(Boolean).join(", ")).join(" · ")}` : "the project's equipment records (library/equipment.json) that fit this card"}>
+      <span className="muted">installed unit </span>
+      <select className={srcClass(cur ? "user" : "code-default")} value={cur} onChange={(e) => onValue(e.target.value || undefined)}>
+        <option value="">— none: the engine's example, autosized —</option>
+        {fit.map((r) => <option key={r.key} value={r.key}>{recordWords(r)}</option>)}
+        {missing && <option value={cur}>{cur} — not in the project's library</option>}
+      </select>
+      {!fit.length && <span className="muted"> · no record of this kind in library/equipment.json</span>}
+      {missing && <div className="src-warn">the record "{cur}" is not in the project's library — the card is refused until it is, or another is picked</div>}
+    </div>
+  );
 }
 
 export function ComponentSettings(p: SettingsProps): React.ReactElement {
@@ -464,6 +491,7 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
         <span className="muted" title="the EnergyPlus class this card is; right-click the card on the sheet to change it or remove it"> · {cls}</span>
         <RefButton cls={cls} ioRef={p.ioRef} />
       </div>
+      <InstalledUnit cls={cls} value={n.fields?.[EQUIPMENT_FIELD]} records={p.equipment} onValue={(k) => setField(EQUIPMENT_FIELD, k)} />
       {n.from && <div className={srcClass("file")} title={`${n.from.file} #${n.from.fileExpressId}`}>from the file: {n.from.name}{n.from.system ? ` · on ${n.from.system}` : ""}</div>}
       {refused.length > 0 && <div className="src-warn">refused: {refused.join(" · ")}</div>}
       {cautions.filter((t) => /switched off on this Zone card/.test(t)).map((t) => <div key={t} className="src-warn">⚠ {t}</div>)}

@@ -9,10 +9,12 @@
 // wrapped-condenser coil and fan and joins that zone's equipment, drawing the zone's air through the zone's own exhaust and inlet
 // nodes — the zone is cooled and dried by it. A zone on ideal loads (a template) can take no further equipment: refused, by name.
 
+import { recordOf, EQUIPMENT_FIELD } from "./equipmentRecord.js";
+import type { IdfObject } from "./idfLib.js";
 import type { EpSchema } from "./epSchema.js";
 import type { ResolvedObject, ResolvedSystem, ResolvedSystems, ResolvedField, FieldRef } from "./bemSystems.js";
 import { rawObject } from "./bemSystems.js";
-import { objectOf } from "./epAssemble.js";
+import { objectOf, markRecord } from "./epAssemble.js";
 import { sanitizeIdfName, type Source } from "./bemIdf.js";
 import { DHW_SHAPE, DHW_SHAPE_CITE, DHW_SETPOINT_C, DHW_SETPOINT_CITE, peakFlowM3s, weekShape, type PlumbCompiled } from "./plumbSheet.js";
 import type { ScheduleProfile } from "./schedules.js";
@@ -30,6 +32,11 @@ export function tankAreaM2(volumeM3: number, heightM: number): number {
  *  product states, whatever the jacket's dimensions */
 export const skinFromStandby = (lossW: number, deltaK: number, volumeM3: number, heightM: number): number => lossW / deltaK / tankAreaM2(volumeM3, heightM);
 /** the example's (SingleFamilyHouse_HP_Slab.idf) tank and heat pump, the values every card starts from */
+/** the wet bulb from dry bulb and relative humidity — Stull, "Wet-Bulb Temperature from Relative Humidity and Air Temperature", J. Appl.
+ *  Meteor. Climatol. 50 (2011): valid 5–99 % RH, −20–50 °C, within 0.3 °C (a heat pump water heater's rating point states RH, not WB) */
+export function wetBulbStull(tC: number, rhPct: number): number {
+  return tC * Math.atan(0.151977 * Math.sqrt(rhPct + 8.313659)) + Math.atan(tC + rhPct) - Math.atan(rhPct - 1.676331) + 0.00391838 * rhPct ** 1.5 * Math.atan(0.023101 * rhPct) - 4.686035;
+}
 export const DHW_EXAMPLE = {
   tankHeightM: 1.594, heater1HeightM: 1.129, heater2HeightM: 0.266, deadbandC: 2, skinLossWm2K: 4.536492, parasiticW: 8.3,
   hpwh: { ratedCapacityW: 1500, ratedCop: 3.0, shr: 0.981, evapDbC: 19.7, evapWbC: 13.5, condWaterC: 48.89, evapFlowM3s: 0.189, minInletC: 10, maxInletC: 48.89,
@@ -81,7 +88,7 @@ export interface DhwWritten { row: ResolvedSystem | null; refused: string[]; zon
  *  a heat pump's zone list and connections are patched in `sys` where that zone's equipment already lives */
 /** `water`: the SCHEDULES roles ruled (2026-10-03) — the domestic hot water's profile on every tank's draw, the domestic water's on the well pump */
 export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: ResolvedSystems, zoneOfRoom: ReadonlyMap<string, string>, conditioned: (zone: string) => boolean,
-  water: { hotWater?: ScheduleProfile | null; domestic?: ScheduleProfile | null; mains?: { annualC: number; maxDiffC: number; words: string } | null } = {}): DhwWritten {
+  water: { hotWater?: ScheduleProfile | null; domestic?: ScheduleProfile | null; mains?: { annualC: number; maxDiffC: number; words: string } | null; library?: ReadonlyArray<IdfObject> } = {}): DhwWritten {
   const refused: string[] = c.refusals.map((r) => r.text);
   if (!c.heaters.length && !c.wells.length) return { row: null, refused, zones: [] };
   if (!schema) return { row: null, refused: [...refused, "Energy+.schema.epJSON is not read — no water heater can be written"], zones: [] };
@@ -111,8 +118,26 @@ export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: Resolve
     : [["calculation_method", "CorrelationFromWeatherFile", dataset]]));
   if (c.heaters.some((h) => h.kind === "hpwh")) out.push(...CURVES.map((o) => ({ ...o, fields: o.fields.map((f) => ({ ...f })) })));
 
+  const recordNotes: string[] = [];
   for (const h of c.heaters) {
-    const id = sanitizeIdfName(h.name), f = h.fields as Record<string, unknown>;
+    const id = sanitizeIdfName(h.name);
+    // THE INSTALLED HEATER (2026-11-30): the card's equipment record fills the numbers the card would carry — the tank, the element, and
+    // a heat pump's rated output, COP and rating point; a number typed on the card still wins
+    const recKey = typeof (h.fields as Record<string, unknown>)[EQUIPMENT_FIELD] === "string" ? String((h.fields as Record<string, unknown>)[EQUIPMENT_FIELD]) : "";
+    const rec = recKey ? recordOf(water.library ?? [], recKey) : null;
+    if (recKey && !rec) { refused.push(`${h.name}: the equipment record "${recKey}" is not in the project's library (library/equipment.json)`); continue; }
+    const fromRec: Record<string, unknown> = {};
+    if (rec?.kind === "heat-pump-water-heater") {
+      Object.assign(fromRec, { tank_volume: Number((rec.gal * 0.003785411784).toFixed(6)), ...(rec.elementW ? { heater_1_capacity: rec.elementW } : {}),
+        ...(rec.heatOutputW ? { rated_heating_capacity: rec.heatOutputW, rated_cop: Number((rec.heatOutputW / rec.compressorW).toFixed(4)) } : {}) });
+      recordNotes.push(`${h.name}: ${rec.make} ${rec.model} — ${rec.gal} gal, ${rec.compressorW} W compressor and fan at ${rec.ratedAirF} °F air / ${rec.ratedWaterF} °F water${rec.heatOutputW ? `, ${rec.heatOutputW} W out (${rec.heatOutputPoint ?? "its stated point"}) — COP ${(rec.heatOutputW / rec.compressorW).toFixed(2)} across the two stated points` : ""}${rec.elementW ? `, a ${rec.elementW} W element` : ""}`);
+    } else if (rec?.kind === "electric-water-heater") {
+      Object.assign(fromRec, { tank_volume: Number((rec.gal * 0.003785411784).toFixed(6)), heater_1_capacity: rec.elementW });
+      recordNotes.push(`${h.name}: ${rec.make} ${rec.model} — ${rec.gal} gal, a ${rec.elementW} W element`);
+    } else if (rec) { refused.push(`${h.name}: the equipment record "${recKey}" is a ${rec.kind}, not a water heater`); continue; }
+    if (rec?.kind === "heat-pump-water-heater" && h.kind !== "hpwh") { refused.push(`${h.name}: the record ${rec.key} is a heat pump water heater and the card is not one — change the card`); continue; }
+    const f = { ...fromRec, ...(h.fields as Record<string, unknown>) } as Record<string, unknown>;
+    const hpRec = rec?.kind === "heat-pump-water-heater" ? rec : null;
     const zone = zoneOfRoom.get(h.room);
     if (!zone) { refused.push(`${h.name}: its room ${h.room} is in no zone of the model`); continue; }
     const tankName = h.kind === "hpwh" ? `${id} Tank` : id;
@@ -140,6 +165,7 @@ export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: Resolve
     setRef(tank, "heater_2_setpoint_temperature_schedule_name", { system: h.kind === "hpwh" ? elementSp : setpoint });
     setRef(tank, "ambient_temperature_zone_name", { zone });
     if (h.gpd > 0) setRef(tank, "use_flow_rate_fraction_schedule_name", hwRuled ? { schedule: { file: hw!.file, name: hw!.name } } : { system: shape });
+    if (tank && rec) markRecord(tank, Object.keys(fromRec).filter((k) => typeof (h.fields as Record<string, unknown>)[k] !== "number"));
     if (h.kind !== "hpwh") { push(tank, "WaterHeater:Stratified"); }
     if (h.kind === "hpwh") {
       // the zone's equipment: the heat pump draws the zone's air — a ZoneAirOnly inlet through the zone's own nodes
@@ -151,12 +177,16 @@ export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: Resolve
       push(tank, "WaterHeater:Stratified");
       const coil = objectOf(schema, "Coil:WaterHeating:AirToWaterHeatPump:Wrapped", coilName, undefined, {
         rated_heating_capacity: num(f, "rated_heating_capacity") ?? DHW_EXAMPLE.hpwh.ratedCapacityW, rated_cop: num(f, "rated_cop") ?? DHW_EXAMPLE.hpwh.ratedCop,
-        rated_sensible_heat_ratio: DHW_EXAMPLE.hpwh.shr, rated_evaporator_inlet_air_dry_bulb_temperature: DHW_EXAMPLE.hpwh.evapDbC, rated_evaporator_inlet_air_wet_bulb_temperature: DHW_EXAMPLE.hpwh.evapWbC,
-        rated_condenser_water_temperature: DHW_EXAMPLE.hpwh.condWaterC, rated_evaporator_air_flow_rate: DHW_EXAMPLE.hpwh.evapFlowM3s, evaporator_fan_power_included_in_rated_cop: "Yes",
+        rated_sensible_heat_ratio: DHW_EXAMPLE.hpwh.shr,
+        rated_evaporator_inlet_air_dry_bulb_temperature: hpRec ? Number(((hpRec.ratedAirF - 32) / 1.8).toFixed(3)) : DHW_EXAMPLE.hpwh.evapDbC,
+        rated_evaporator_inlet_air_wet_bulb_temperature: hpRec ? Number(wetBulbStull((hpRec.ratedAirF - 32) / 1.8, (hpRec.ratedRh ?? 0.5) * 100).toFixed(3)) : DHW_EXAMPLE.hpwh.evapWbC,
+        rated_condenser_water_temperature: hpRec ? Number(((hpRec.ratedWaterF - 32) / 1.8).toFixed(3)) : DHW_EXAMPLE.hpwh.condWaterC,
+        rated_evaporator_air_flow_rate: hpRec?.airCfm ? Number((hpRec.airCfm * 0.00047194745).toFixed(6)) : DHW_EXAMPLE.hpwh.evapFlowM3s, evaporator_fan_power_included_in_rated_cop: "Yes",
         evaporator_air_inlet_node_name: nIn, evaporator_air_outlet_node_name: nFan, maximum_ambient_temperature_for_crankcase_heater_operation: 10,
         evaporator_air_temperature_type_for_curve_objects: "WetBulbTemperature", heating_capacity_function_of_temperature_curve_name: "HPWH-Htg-Cap-fT",
         heating_cop_function_of_temperature_curve_name: "HPWH-Htg-COP-fT", part_load_fraction_correlation_curve_name: "HPWH-COP-fPLR",
       });
+      if (coil && hpRec) markRecord(coil, ["rated_heating_capacity", "rated_cop", "rated_evaporator_inlet_air_dry_bulb_temperature", "rated_evaporator_inlet_air_wet_bulb_temperature", "rated_condenser_water_temperature", "rated_evaporator_air_flow_rate"].filter((k) => typeof (h.fields as Record<string, unknown>)[k] !== "number"));
       push(coil, "Coil:WaterHeating:AirToWaterHeatPump:Wrapped");
       // THE HEAT IT TAKES FROM THE ROOM (user, 2026-10-07: the peak graph showed no heat pump water heater in the Garage): the evaporator's
       // sensible cooling of the zone air, every time step — the engine's Zone Component Load Summary counts zone equipment as no load
@@ -170,7 +200,7 @@ export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: Resolve
       push(fan, "Fan:OnOff");
       const hp = objectOf(schema, "WaterHeater:HeatPump:WrappedCondenser", id, undefined, {
         dead_band_temperature_difference: DHW_EXAMPLE.hpwh.deadbandC, condenser_bottom_location: DHW_EXAMPLE.hpwh.condBottomM, condenser_top_location: DHW_EXAMPLE.hpwh.condTopM,
-        evaporator_air_flow_rate: "autocalculate", inlet_air_configuration: "ZoneAirOnly", air_inlet_node_name: nIn, air_outlet_node_name: nOut,
+        evaporator_air_flow_rate: hpRec?.airCfm ? Number((hpRec.airCfm * 0.00047194745).toFixed(6)) : "autocalculate", inlet_air_configuration: "ZoneAirOnly", air_inlet_node_name: nIn, air_outlet_node_name: nOut,
         tank_object_type: "WaterHeater:Stratified", dx_coil_object_type: "Coil:WaterHeating:AirToWaterHeatPump:Wrapped",
         minimum_inlet_air_temperature_for_compressor_operation: num(f, "minimum_inlet_air_temperature_for_compressor_operation") ?? DHW_EXAMPLE.hpwh.minInletC,
         maximum_inlet_air_temperature_for_compressor_operation: DHW_EXAMPLE.hpwh.maxInletC, compressor_location: "Zone",
@@ -207,7 +237,7 @@ export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: Resolve
   const wellNote = c.wells.map((wl) => `${wl.name}: ${wl.gpdWords} = ${wl.gpd.toFixed(0)} gal/day at ${wl.gpm} gpm → ${wl.runHours.toFixed(2)} h/day at ${wl.pumpW} W = ${((wl.runHours * wl.pumpW) / 1000).toFixed(2)} kWh/day on ${dwP ? dwP.name : "the hot water's shape"}`).join(" · ");
   // two rows (2026-10-05): the heaters under Domestic Hot Water, the well pumps under Domestic Water — the objects split where the wells
   // begin, so the IDF is written in the same order; with no heater the shared fraction limits go with the wells
-  const heatNote = `${c.heaters.length} water heater${c.heaters.length === 1 ? "" : "s"}: ${c.heaters.map((h) => `${h.name} (${h.kind === "hpwh" ? "heat pump" : h.kind}) in ${h.room}${zoneOfRoom.get(h.room) && zoneOfRoom.get(h.room) !== h.room ? ` (zone ${zoneOfRoom.get(h.room)})` : ""} · ${h.gpd.toFixed(1)} gal/day`).join(" · ")} — the use ${c.rule.words} (${c.rule.cite}) on ${DHW_SHAPE_CITE}; the tank at ${DHW_SETPOINT_CITE}; stand-alone tanks on the mains (${mains ? `Correlation on ${mains.words}` : "CorrelationFromWeatherFile"})${hwRuled ? ` — the draw on SCHEDULES › domestic hot water: ${hw!.name}` : ""}`;
+  const heatNote = `${c.heaters.length} water heater${c.heaters.length === 1 ? "" : "s"}: ${c.heaters.map((h) => `${h.name} (${h.kind === "hpwh" ? "heat pump" : h.kind}) in ${h.room}${zoneOfRoom.get(h.room) && zoneOfRoom.get(h.room) !== h.room ? ` (zone ${zoneOfRoom.get(h.room)})` : ""} · ${h.gpd.toFixed(1)} gal/day`).join(" · ")} — the use ${c.rule.words} (${c.rule.cite}) on ${DHW_SHAPE_CITE}; the tank at ${DHW_SETPOINT_CITE}; stand-alone tanks on the mains (${mains ? `Correlation on ${mains.words}` : "CorrelationFromWeatherFile"})${hwRuled ? ` — the draw on SCHEDULES › domestic hot water: ${hw!.name}` : ""}${recordNotes.length ? ` · the installed heaters: ${recordNotes.join(" · ")}` : ""}`;
   const wellRefused = refused.slice(wellRefusedAt), heatRefused = refused.slice(0, wellRefusedAt);
   const row: ResolvedSystem | null = c.heaters.length ? { id: "DHW", section: "dhw", kind: "WaterHeater:Stratified", label: `${c.heaters.length} water heater${c.heaters.length === 1 ? "" : "s"}`, source: "user", zones: [...new Set(c.heaters.map((h) => zoneOfRoom.get(h.room) ?? h.room))], objects: out.slice(0, wellAt), refused: heatRefused, note: heatNote, setting: heatNote } : null;
   const wellRow: ResolvedSystem | null = c.wells.length ? { id: "DW", section: "water", kind: "Exterior:FuelEquipment", label: `${c.wells.length} well pump${c.wells.length === 1 ? "" : "s"}`, source: "user", zones: [], objects: row ? out.slice(wellAt) : out, refused: row ? wellRefused : refused, note: wellNote, setting: wellNote } : null;

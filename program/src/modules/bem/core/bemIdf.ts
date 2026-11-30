@@ -106,7 +106,8 @@ export interface IdfSite {
 
 export type Bc = "Outdoors" | "Ground" | "Surface" | "Adiabatic" | "GroundFCfactorMethod" | "Foundation";
 
-export type Source = "file" | "dataset" | "code-default" | "user";
+/** "record" (2026-11-30): from the installed unit's own equipment record — the maker's published numbers the user's project holds */
+export type Source = "file" | "dataset" | "code-default" | "user" | "record";
 export interface Sourced<T> { value: T; source: Source }
 
 export interface IdfSurfaceOut {

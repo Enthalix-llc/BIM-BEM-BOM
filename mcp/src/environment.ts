@@ -14,6 +14,7 @@ import { parseEnergyCodes, mergeEnergyCodes, setEnergyCodeData, ENERGY_CODE_FILE
 import { LIB_FILES, CURVE_FILES, parseLibrary, parseCurveFile, type Library } from "../../program/src/modules/bem/core/idfLib.js";
 import { SCHEDULE_FILES, parseScheduleObjects } from "../../program/src/modules/bem/core/schedules.js";
 import { USER_SCHEDULE_FILE, readUserFile, withUserSchedules } from "../../program/src/modules/bem/core/scheduleEdit.js";
+import { EQUIPMENT_FILE, readEquipmentFile, recordObject } from "../../program/src/modules/bem/core/equipmentRecord.js";
 import { withMaterials, queryMaterials } from "../../program/src/modules/bem/core/materialsDb.js";
 import { parseEpSchema, SCHEMA_FILE, IDD_FILE, type EpSchema } from "../../program/src/modules/bem/core/epSchema.js";
 import { DEFAULT_MODEL } from "../../program/src/modules/bem/core/bemModel.js";
@@ -80,7 +81,13 @@ export async function buildEnv(dir: string): Promise<BuildEnv> {
     const mineFile = path.join(dir, "library", USER_SCHEDULE_FILE);
     const mine = readUserFile(text(mineFile));
     if (fs.existsSync(mineFile)) read.push(stamp(mineFile));
-    library = files.length ? withUserSchedules(parseLibrary(files, [...sched, ...curves]), mine.objects) : null;
+    // the project's equipment records (library/equipment.json, 2026-11-30) join the library as the app's do
+    const equipFile = path.join(dir, "library", EQUIPMENT_FILE);
+    const equip = readEquipmentFile(text(equipFile));
+    if (fs.existsSync(equipFile)) read.push(stamp(equipFile));
+    for (const x of equip.refused) notes.push(`equipment record ${x.key} not used: ${x.why}`);
+    if (equip.problem) notes.push(`library/${EQUIPMENT_FILE}: ${equip.problem}`);
+    library = files.length ? withUserSchedules(parseLibrary(files, [...sched, ...curves, ...equip.records.map(recordObject)]), mine.objects) : null;
     const s = text(path.join(eng.dir, SCHEMA_FILE));
     schema = s ? parseEpSchema(s, undefined, text(path.join(eng.dir, IDD_FILE))) : null;
     notes.push(`engine: ${eng.version} at ${eng.dir}`);
