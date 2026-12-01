@@ -91,13 +91,26 @@ export function systemQa(idf: string, schema: EpSchema, ctx: SystemQaCtx): Syste
   const exists = (name: string, re?: RegExp): boolean => (byName.get(name) ?? []).some((k) => !re || re.test(k.o.cls));
 
   // ── the node ledger: who names each node, as a connection
+  // A NODELIST NAMES ITS MEMBERS (2026-12-01): a `*_node_or_nodelist_name` field that holds a NodeList's name names every node in it — the
+  // engine's own reading. A zone fed by its duct and its stand-alone ERV has its inlet as a list ("Master inlet nodes" = the terminal's
+  // outlet + the ERV's supply); read as one node, every such zone was "delivered by nothing" and its ERV's supply "named once"
+  const nodeLists = new Map<string, string[]>();
+  for (const k of byCls("NodeList")) nodeLists.set(k.o.name, k.o.fields.slice(1).filter(Boolean));
+  const nodesOf = (v: string): string[] => nodeLists.get(v) ?? [v];
   const named = new Map<string, Keyed[]>();
-  for (const k of all) for (const f of nodeFields(k)) { const l = named.get(f.value) ?? []; l.push(k); named.set(f.value, l); }
+  for (const k of all) for (const f of nodeFields(k)) for (const n of nodesOf(f.value)) { const l = named.get(n) ?? []; l.push(k); named.set(n, l); }
   // the OUTDOORS is named once by design (2026-09-13): a node declared outdoor (OutdoorAir:NodeList / OutdoorAir:Node) and a heat-recovery core's exhaust outlet, which goes outside
   const outdoors = new Set<string>();
   for (const k of all) {
     if (k.o.cls === "OutdoorAir:NodeList" || k.o.cls === "OutdoorAir:Node") for (const f of k.fields) if (f.value) outdoors.add(f.value);
     if (/^HeatExchanger:AirToAir:/.test(k.o.cls)) { const v = k.get("exhaust_air_outlet_node_name"); if (v) outdoors.add(v); }
+    // a stand-alone ERV's EXHAUST FAN blows outdoors (2026-12-01): ZoneHVAC:EnergyRecoveryVentilator puts its exhaust fan after the core, so
+    // the fan's outlet — not the core's — is the node that leaves the building
+    if (k.o.cls === "ZoneHVAC:EnergyRecoveryVentilator") {
+      const fan = (byName.get(k.get("exhaust_air_fan_name")) ?? []).find((x) => /^Fan:/.test(x.o.cls));
+      const v = fan ? nodeFields(fan).find((f) => /outlet/.test(f.base))?.value : "";
+      if (v) outdoors.add(v);
+    }
   }
   const dangling = new Set<string>();
   for (const [n, who] of named) {
@@ -153,7 +166,7 @@ export function systemQa(idf: string, schema: EpSchema, ctx: SystemQaCtx): Syste
   };
   const danglingIn = (members: Set<Keyed>): string[] => {
     const out = new Set<string>();
-    for (const k of members) for (const f of nodeFields(k)) if (dangling.has(f.value)) out.add(f.value);
+    for (const k of members) for (const f of nodeFields(k)) for (const n of nodesOf(f.value)) if (dangling.has(n)) out.add(n);
     return [...out];
   };
   const claimed = new Set<Keyed>();
@@ -367,7 +380,9 @@ export function systemQa(idf: string, schema: EpSchema, ctx: SystemQaCtx): Syste
       if (!names.filter(Boolean).length) g6.push(`equipment list "${l.o.name}" is empty`);
       names.forEach((n, i) => { if (n && !find(types[i] ?? "", n)) g6.push(`listed ${types[i] ?? "?"} "${n}" is not written`); });
       const inlet = c.get("zone_air_inlet_node_or_nodelist_name");
-      if (inlet && (named.get(inlet)?.length ?? 0) < 2) g6.push(`the zone's inlet "${inlet}" is delivered by nothing`);
+      // a list inlet: each node in it must be delivered by something (a terminal's outlet, an ERV's supply, a unit's outlet)
+      const undelivered = inlet ? nodesOf(inlet).filter((n) => (named.get(n)?.length ?? 0) < 2) : [];
+      if (undelivered.length) g6.push(nodeLists.has(inlet) ? `the zone's inlet list "${inlet}" holds ${list(undelivered)}, delivered by nothing` : `the zone's inlet "${inlet}" is delivered by nothing`);
     }
     if (templateZones.has(z)) g6.push(`the zone also carries ${templateZones.get(z)!.join(", ")} — the expansion writes a second equipment list, which is a Severe`);
     checks.push(g6.length ? gap(6, g6.join("; ")) : ok(6, `${l ? groupValues(l, "zone_equipment_name").filter(Boolean).map((n, i) => `${n} (${groupValues(l, "zone_equipment_object_type")[i]})`).join(", ") : ""}`));
@@ -448,7 +463,12 @@ export function systemQa(idf: string, schema: EpSchema, ctx: SystemQaCtx): Syste
     checks.push(na(8, ""));
     row("conditioned zones", "zones", "Zone", checks);
     // equipment written that no loop, air loop or zone reaches — a coil or a ground heat exchanger on nothing
-    const loose = all.filter((k) => !claimed.has(k) && (PRODUCER.test(k.o.cls) || CONSUMER.test(k.o.cls) || /^(Fan:|Pump:|AirTerminal:|ZoneHVAC:(?!Equipment)|AirLoopHVAC:Unitary)/.test(k.o.cls)) && !/^(ZoneHVAC:EquipmentList|ZoneHVAC:EquipmentConnections)$/.test(k.o.cls));
+    // A STAND-ALONE WATER HEATER (2026-12-01) is reached by nothing BY DESIGN: no use-side nodes, its draw stated on itself (a peak use flow
+    // on a schedule), its losses to its ambient zone — the engine's own stand-alone mode, the PLUMBING sheet's electric tank. One with no
+    // draw does nothing and stays loose
+    const standAlone = (k: Keyed): boolean => /^WaterHeater:(Mixed|Stratified)$/.test(k.o.cls) && !k.get("use_side_inlet_node_name")
+      && Number(k.get("peak_use_flow_rate")) > 0 && !!k.get("use_flow_rate_fraction_schedule_name");
+    const loose = all.filter((k) => !claimed.has(k) && !standAlone(k) && (PRODUCER.test(k.o.cls) || CONSUMER.test(k.o.cls) || /^(Fan:|Pump:|AirTerminal:|ZoneHVAC:(?!Equipment)|AirLoopHVAC:Unitary)/.test(k.o.cls)) && !/^(ZoneHVAC:EquipmentList|ZoneHVAC:EquipmentConnections)$/.test(k.o.cls));
     if (loose.length) {
       const checks2: QaCheck[] = [1, 2, 3, 5, 6, 7, 8].map((r) => na(r, ""));
       checks2.splice(3, 0, gap(4, `written but reached by no loop, air loop or zone: ${loose.map((k) => `${k.o.name} (${k.o.cls})`).join(", ")}${loose.some((k) => nodeFields(k).some((f) => dangling.has(f.value))) ? " — its nodes are named once" : ""}`));
