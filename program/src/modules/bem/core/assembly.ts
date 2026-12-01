@@ -862,6 +862,10 @@ export function compileAssembly(asm: Assembly, zoneNames: string[], assign: Zone
           if (Object.keys(f).length) u.fields = f;
           units.push(u);
         }
+        // ONE INSTALLED UNIT CANNOT BE SEVERAL (2026-12-01, the user's run: "The House WSHP unit was not modeled"): a record names one
+        // machine, so the build refuses every unit of the split (bemSystems, recordUse) — said on the card the moment the record is picked
+        const rec = f[EQUIPMENT_FIELD];
+        if (typeof rec === "string" && rec) refusals.push({ node: p.id, text: `${name(p)} names the installed unit "${rec}" — one machine — and is written as ${units.length} heat pumps, one per thermostat, so all ${units.length} are refused and nothing of ${name(p)} is modelled. Change the card to a Unitary system (right-click → Change to … → Unitary system): one unit, each zone's damper on its own thermostat, the mode by the zones' polling` });
         cautions.push({ node: p.id, text: `EnergyPlus only allows one controlling thermostat per unitary heat pump, so separate heat pump systems will be created for each separate zone with thermostat control: ${units.map((u) => u.id).join(", ")} — each with this card's settings${uncontrolled.length ? `; ${uncontrolled.join(", ")} (T off) ${uncontrolled.length === 1 ? "rides" : "ride"} on ${units[0]!.id}, served and not controlled` : ""}` });
         splitIds[p.id] = units.map((u) => u.id);
       } else {

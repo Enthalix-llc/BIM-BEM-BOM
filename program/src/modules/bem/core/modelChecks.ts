@@ -26,6 +26,7 @@ export const CHECK_RULES: Record<string, string> = {
   "idf-db": "the model is written from idf.db alone — every ruling, library object and the weather held there as values (2026-10-07)",
   "zone-sides": "each zone a system serves is heated and cooled — a side switched off on its Zone card stops the run until it is switched on or approved (2026-11-03)",
   "zone-system": "each conditioned zone is served by a system on the sheet",
+  "system-written": "each unit drawn on the sheet is written — a unit the build refuses stops the run, never its zones quietly on the default district heat/cool (2026-12-01)",
   "room-conditioning": "each room's default gains as written — a room the gains read as unoccupied (a garage) takes none, whatever conditions its zone",
   "room-zone": "each room with a floor is in a Zone drawn on the sheet",
   "not-honoured": "every ruling is written — none refused or left out",
@@ -89,8 +90,29 @@ export function modelChecks(c: CheckInput): CheckRow[] {
     else put("zone-sides", z, "ok", `heated and cooled by ${s}`);
   }
 
+  // A UNIT ON THE SHEET THE BUILD REFUSED (2026-12-01, the user's run: "The House WSHP unit was not modeled" — the six units of one
+  // card each refused, their zones on the default district heat/cool, said only in "not honoured"): a Zone the sheet feeds from a card
+  // whose ruling took no zone is the sheet NOT written. It stops the run, as a refused PV array does; the zone is not asked the unserved
+  // question below — the sheet does serve it. A card written as one unit per thermostat has its rulings named card + zone.
+  const notWritten = new Map<string, { zones: string[]; why: string[]; cond: boolean }>();
+  for (const z of c.drawn?.zones ?? []) {
+    if (!z.fedBy || sysOf(z.name)) continue;
+    const n = c.nodes.find((x) => x.id === z.fedBy);
+    const name = n?.ident?.trim() || n?.label || z.fedBy;
+    const why = c.sys.list.filter((r) => r.refused.length && (r.id === name || r.id === `${name} ${z.name}`)).flatMap((r) => r.refused);
+    const e = notWritten.get(name) ?? { zones: [], why: [], cond: false };
+    e.zones.push(z.name); e.cond ||= c.conditioned(z.name);
+    for (const w of why) if (!e.why.includes(w)) e.why.push(w);
+    notWritten.set(name, e);
+  }
+  for (const [name, e] of notWritten) put("system-written", name, "fail",
+    `not written — ${e.why.length ? e.why.join("; ") : "the card is refused on the sheet"}; ${e.zones.join(", ")} would run ${e.cond ? "on the default district heat/cool" : "unconditioned"} in its place`,
+    "SYSTEMS › MECHANICAL — the card's refusal says what it needs (right-click → Change to … for another class)");
+  if (c.drawn && !notWritten.size) put("system-written", "every unit", "ok", "every unit drawn on the sheet is written");
+  const refusedZones = new Set([...notWritten.values()].flatMap((e) => e.zones));
+
   // ZONE SYSTEM: a conditioned zone no system serves
-  const bare = zoneNames.filter((z) => c.conditioned(z) && !sysOf(z));
+  const bare = zoneNames.filter((z) => c.conditioned(z) && !sysOf(z) && !refusedZones.has(z));
   if (!c.drawn) put("zone-system", "every zone", bare.length ? "note" : "ok", bare.length ? `no systems sheet — ${bare.length} conditioned zones run on ideal loads (the code default)` : "no conditioned zone");
   // ASKED, NOT ASSUMED (user, 2026-11-20): each such zone is a question on RUN — red until answered, then the answer said
   else for (const z of bare) {
@@ -150,7 +172,8 @@ export function modelChecks(c: CheckInput): CheckRow[] {
 
 /** WHAT STOPS A RUN, read from the model's own checks (2026-11-20: "the MCP should see the checks for clearing before allowing a run"):
  *  the one rule the app's Run box and the MCP package's run_scenario share. A zone side switched off and not approved; an array the
- *  ELECTRICAL sheet holds that cannot be written (one refused only because the card feeding it is, is not repeated); the energy code's
+ *  ELECTRICAL sheet holds that cannot be written (one refused only because the card feeding it is, is not repeated); a unit the
+ *  SYSTEMS sheet draws that the build refused (2026-12-01); the energy code's
  *  values incomplete; and — `asks` — each heated-kind zone no system serves that the user has not yet answered (the red rows). What the
  *  app also stops on (no engine, no envelope, a ruling staged and not applied) is the app's own state, not the model's. */
 export interface RunBlockRow { rule: string; subject: string; what: string; how: string; side?: ZoneSide }
@@ -162,6 +185,8 @@ export function runBlocksOf(checks: CheckRow[], codeGap: string | null, opts: { 
     if (c.rule === "zone-sides" && c.sides) for (const side of c.sides.off.filter((s) => !c.sides!.approved.includes(s)))
       out.push({ rule: c.rule, subject: c.subject, side, what: `${c.subject}: ${side} is switched off${c.sides.rooms.length ? ` — ${c.sides.rooms.join(", ")}` : ""}`,
         how: `switch it on in the Zone card's thermostat (SYSTEMS › MECHANICAL), or approve running ${c.subject} without ${side}` });
+    if (c.rule === "system-written" && c.verdict === "fail")
+      out.push({ rule: c.rule, subject: c.subject, what: `${c.subject} is ${c.text}`, how: "fix the card on SYSTEMS › MECHANICAL — its refusal says what it needs (a card naming one installed unit and written as one heat pump per thermostat: right-click → Change to … → Unitary system)" });
     if (c.rule === "pv-sheet" && c.verdict === "fail" && !/is refused \(see the /.test(c.text))
       out.push({ rule: c.rule, subject: c.subject, what: `the PV is not written: ${c.text}`, how: "fix the array on SYSTEMS › ELECTRICAL (untick the panels), or the file's placement in BIM › Open IFC › Edit Alignment" });
     if (opts.asks && c.ask && c.ask.choice === null && !askedZones.has(c.ask.zone) && askedZones.add(c.ask.zone))
