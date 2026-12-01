@@ -69,16 +69,33 @@ const CITATION: Record<SystemSection, string> = {
 };
 const NEXT_SLICE: Partial<Record<SystemSection, string>> = { dhw: "slice 4", water: "slice 4", power: "slice 5", lighting: "slice 5" };
 
+/** THE GUIDE (2026-12-01, the user: "highlighting the rows in the input list that need input based on installed unit data, and … greying
+ *  out of other inputs that can be activated for override by double clicking. The direction to the user could be given at the top of the
+ *  input table"). With a guide, every row says where its value comes from: HIGHLIGHTED — a number the installed unit's datasheet states and
+ *  nothing here supplies (the engine would autosize it), or a required field with no default; GREYED — the installed unit's record, the
+ *  program (what the generator writes, read from the same function it writes with) or the engine's default, double-clicked to override;
+ *  YOURS — typed on the card, ↺ puts the row back. `given` must then be what the IDF carries without the card's value. */
+export interface FieldGuide {
+  /** the installed unit named on the card, in words, or null */
+  record: string | null;
+  /** the card takes an installed unit's record and the project holds one of its kind */
+  takesRecord: boolean;
+  /** fields the program leaves out and the engine does not read here, each with why */
+  inert?: Record<string, string>;
+}
+type RowState = "yours" | "need" | "record" | "program" | "engine" | "inert";
+
 /** the engine's fields for a class, each editable: an enum as a select (blank = the engine's default), a number typed or
  *  `autosize` where the engine offers it, text otherwise — the value in its source colour, the default and the note beside */
-export function FieldTable(p: { cls: string; schema: EpSchema; values: SystemFields | undefined; onValues: (v: SystemFields | undefined) => void; given?: Record<string, { value: FieldValue; source: string; note?: string }>; skip?: RegExp; title?: string; imperial: boolean; ioRef?: IoReference | null; schedules?: ScheduleProfile[]; availabilityRole?: ScheduleRef | null; heading?: string; showAll?: boolean; electric?: boolean }): React.ReactElement {
-  const [all, setAll] = useState(!!p.showAll);
+export function FieldTable(p: { cls: string; schema: EpSchema; values: SystemFields | undefined; onValues: (v: SystemFields | undefined) => void; given?: Record<string, { value: FieldValue; source: string; note?: string }>; skip?: RegExp; title?: string; imperial: boolean; ioRef?: IoReference | null; schedules?: ScheduleProfile[]; availabilityRole?: ScheduleRef | null; heading?: string; showAll?: boolean; electric?: boolean; guide?: FieldGuide }): React.ReactElement {
+  const [all, setAll] = useState(!!p.showAll || !!p.guide);
+  // the greyed rows double-clicked open for an override (view state); a row typed stays open by its value
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
   const c = p.schema.classOf(p.cls);
   if (!c) return <div className="src-warn">{p.cls} is not in the schema</div>;
   // the fields the program assigns (names, nodes, references) are never listed: a connection that is missing is an error on the card
   const assigned = c.fields.filter((f) => isAssignedField(f) && !(p.skip && p.skip.test(f.key))).length;
   const fields = c.fields.filter((f) => !isAssignedField(f) && !(p.skip && p.skip.test(f.key)));
-  const shown = all ? fields : fields.filter((f) => KEY_FIELD.test(f.key) || f.required || (p.values && f.key in p.values));
   const set = (k: string, v: FieldValue | null): void => {
     const n: SystemFields = { ...(p.values ?? {}) };
     if (v === null || v === "") delete n[k]; else n[k] = v;
@@ -88,42 +105,101 @@ export function FieldTable(p: { cls: string; schema: EpSchema; values: SystemFie
   // SI unit (its \ip-units code choosing among them), stored as the engine's SI; a unit the IDD does not translate stays as it is
   // an ELECTRIC watt stays a watt (2026-10-02: a PV array's DC capacity read in Btu/h) — the IDD's W ⇄ Btu/h is for heat
   const eye = (f: EpField) => unitAtEye(p.schema.conversions, f, p.imperial && !(p.electric && f.units === "W"));
-  const atEye = (f: EpField, v: FieldValue | null | undefined): string => (typeof v === "number" ? String(eye(f).toEye(v)) : v === null || v === undefined ? "" : String(v));
+  // a number the generator gives as text (its six significant figures) reads at the eye like a typed one
+  const numOf = (f: EpField, v: FieldValue | null | undefined): FieldValue | null | undefined => (f.kind === "number" && typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : v);
+  const atEye = (f: EpField, v: FieldValue | null | undefined): string => { const x = numOf(f, v); return typeof x === "number" ? String(eye(f).toEye(x)) : x === null || x === undefined ? "" : String(x); };
+  const readEye = (f: EpField, v: FieldValue | null | undefined): string => { const x = numOf(f, v); return typeof x === "number" ? String(Number(eye(f).toEye(x).toPrecision(4))) : x === null || x === undefined ? "" : String(x); };
   const fmtDefault = (f: EpField): string => (f.default === null ? (f.required ? "required" : "blank") : atEye(f, f.default));
   const anyIp = p.imperial && fields.some((f) => f.kind === "number" && eye(f).converted);
+  const G = p.guide;
+  const givenOf = (f: EpField) => { const g = p.given?.[f.key]; return g && g.value !== "" ? g : undefined; };
+  const stateOf = (f: EpField): RowState => {
+    if (p.values && f.key in p.values) return "yours";
+    if (G?.inert?.[f.key]) return "inert";
+    const g = givenOf(f);
+    if (g) return g.source === "record" ? "record" : f.kind === "number" && /^autosize$/i.test(String(g.value)) ? "need" : "program";
+    return f.required && f.default === null ? "need" : "engine";
+  };
+  const states = new Map(fields.map((f) => [f.key, G ? stateOf(f) : ("yours" as RowState)] as const));
+  const count = (st: RowState): number => fields.filter((f) => states.get(f.key) === st).length;
+  const shown = all ? fields : fields.filter((f) => KEY_FIELD.test(f.key) || f.required || (p.values && f.key in p.values) || states.get(f.key) === "need");
+  // what a row reads without the card's value, in words — the record's, the program's or the engine's; `of` the possessive form ("the record's 1800 cfm")
+  const fromWords = (f: EpField, of = false): string => {
+    if (G?.inert?.[f.key]) return `not written — ${G.inert[f.key]}`;
+    const g = givenOf(f), u = eye(f).label ? ` ${eye(f).label}` : "";
+    const num = (v: FieldValue | null | undefined): string => (typeof numOf(f, v) === "number" ? u : "");
+    if (g?.source === "record") return `${of ? "the record's" : "the installed unit's record:"} ${readEye(f, g.value)}${num(g.value)}`;
+    if (g && /^autosize$/i.test(String(g.value))) return of ? "the engine's autosizing" : "autosized by the engine";
+    if (g) return `${of ? "the program's" : "the program:"} ${readEye(f, g.value)}${num(g.value)}`;
+    if (f.default === null) return f.required ? "required — no default" : of ? "the engine's blank" : "blank — the engine's own";
+    return `${of ? "the engine's default" : "the engine's default:"} ${readEye(f, f.default)}${num(f.default)}`;
+  };
+  // a typed value against what the row reads without it: an override, or the same value typed again (↺ then changes nothing)
+  const yoursWords = (f: EpField, ruled: FieldValue | null): string => {
+    const g = givenOf(f), base = g ? g.value : f.default;
+    const same = base !== null && base !== undefined && ruled !== null && (String(numOf(f, ruled)) === String(numOf(f, base)) || String(ruled).toLowerCase() === String(base).toLowerCase());
+    return same ? `the same as ${fromWords(f, true)} — ↺ changes nothing` : `overrides ${fromWords(f, true)}`;
+  };
+  const editor = (f: EpField, src: string, g: ReturnType<typeof givenOf>, ruled: FieldValue | null): React.ReactElement => {
+    const isAuto = typeof ruled === "string" && /^autosize$/i.test(ruled);
+    const blankWord = g ? (G ? fromWords(f) : `${g.value} (${g.source})`) : `default: ${fmtDefault(f)}`;
+    return isSchedField(f) ? (
+      <ScheduleSelect value={ruled ?? undefined} onValue={(v) => set(f.key, v ?? null)} schedules={p.schedules ?? []} availabilityRole={p.availabilityRole} blank={g ? blankWord : f.note && /blank/i.test(f.note) ? `blank — ${f.note.replace(/^.*?(if|when)\s+(this\s+)?(field\s+)?(is\s+)?(left\s+)?blank[,:]?\s*/i, "").slice(0, 60)}` : "blank — the engine's default"} always="always on" role={/availab|operating_mode|fan/.test(f.key)} title={f.note ?? f.key} />
+    ) : f.kind === "enum" ? (
+      <select className={srcClass(src)} value={ruled !== null ? String(ruled) : ""} onChange={(e) => set(f.key, e.target.value)}>
+        <option value="">{blankWord}</option>
+        {f.enum!.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    ) : f.kind === "number" ? (
+      <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+        <NumInput className={srcClass(src)} value={typeof ruled === "number" ? eye(f).toEye(ruled) : null} onValue={(v) => set(f.key, v === null ? null : eye(f).fromEye(v))} disabled={isAuto} placeholder={isAuto || (g && /^autosize$/i.test(String(g.value))) ? "autosize" : g ? readEye(f, g.value) : fmtDefault(f)} min={f.min !== null ? (eye(f).converted ? eye(f).toEye(f.min) : f.min) : undefined} max={f.max !== null ? (eye(f).converted ? eye(f).toEye(f.max) : f.max) : undefined} title={f.note ?? f.key} />
+        {f.autosizable && <button className={`chip${isAuto ? " on" : ""}`} onClick={() => set(f.key, isAuto ? null : "autosize")} title="the engine sizes it at the design days">autosize</button>}
+      </span>
+    ) : (
+      <input type="text" className={srcClass(src)} value={ruled !== null ? String(ruled) : ""} placeholder={g ? String(g.value) : fmtDefault(f)} onChange={(e) => set(f.key, e.target.value)} title={f.note ?? f.key} />
+    );
+  };
+  // THE DIRECTION, at the top of the table (the user's placement): what is highlighted, what is greyed and how to override it
+  const nNeed = count("need"), nYours = count("yours");
+  const overRecord = G ? fields.filter((f) => states.get(f.key) === "yours" && givenOf(f)?.source === "record") : [];
   return (
     <div>
       <div className="idfInfo inHead" title={`${p.cls} — ${c.fields.length} fields in the engine's schema${c.minFields ? `, ${c.minFields} minimum` : ""}; ${assigned} assigned by the program (the name, the nodes, the references); ${anyIp ? "numbers in your units through the IDD's own conversions, stored as the engine's SI" : p.imperial ? "no field here has an IP unit" : "SI, the engine's own units"}`}><b>{p.heading ?? "Inputs"}</b>{p.title ? <span className="muted"> — {p.title}</span> : null} <span className="muted">· {shown.length} of {fields.length}</span> {p.ioRef !== undefined && <RefButton cls={p.cls} ioRef={p.ioRef} small />} <button className="chip" onClick={() => setAll((a) => !a)}>{all ? "the key fields" : `all ${fields.length}`}</button></div>
+      {G && (
+        <div className="fieldGuide">
+          {nNeed > 0
+            ? <div><span className="fieldGuideNeed">Highlighted ({nNeed})</span>: the installed unit's own numbers — type each from its datasheet{G.takesRecord && !G.record ? ", or name the installed unit above and its record fills them" : ""}; left blank, the engine autosizes them.</div>
+            : <div><span className="ok">Nothing here needs your input</span>{G.record ? ` — the ${G.record} record and the program set every row` : " — the program and the engine's defaults set every row"}.</div>}
+          <div><span className="fieldGuideGrey">Greyed</span>: set by {G.record ? `the ${G.record} record, ` : ""}the program or the engine's default. Double-click a row to override it; ↺ puts it back.</div>
+          {nYours > 0 && <div><span className="src-user">Yours ({nYours})</span>: typed on this card{overRecord.length ? <> — <span className="src-warn">{overRecord.length} override{overRecord.length > 1 ? "" : "s"} the installed unit's record ({overRecord.map((f) => f.label).join(", ")})</span></> : null}.</div>}
+        </div>
+      )}
       <table className="spaceTable typeTable sysFields sysFieldsEdit">
-        <thead><tr><th>field</th><th>value</th><th>units</th><th>the engine's default</th><th>note</th></tr></thead>
+        <thead><tr><th>field</th><th>value</th><th>units</th><th>{G ? "without your value" : "the engine's default"}</th><th>note</th></tr></thead>
         <tbody>
           {shown.map((f) => {
             const ruled = p.values && f.key in p.values ? p.values[f.key]! : null;
-            const g = p.given?.[f.key];
+            const g = givenOf(f) ?? (G ? undefined : p.given?.[f.key]);
             const src = ruled !== null ? "user" : g ? g.source : "code-default";
-            const isAuto = typeof ruled === "string" && /^autosize$/i.test(ruled);
+            const st = states.get(f.key)!;
+            const grey = !!G && (st === "record" || st === "program" || st === "engine" || st === "inert") && !open.has(f.key);
+            const back = !!G && (st === "yours" || open.has(f.key));
+            const reopen = (): void => { if (grey) setOpen((o) => new Set(o).add(f.key)); };
+            const putBack = (): void => { setOpen((o) => { const n = new Set(o); n.delete(f.key); return n; }); if (ruled !== null) set(f.key, null); };
+            const cls = [KEY_FIELD.test(f.key) ? "key" : "", G ? (grey ? "fieldGiven" : st === "need" ? "fieldNeed" : st === "yours" ? "fieldYours" : "fieldOpen") : ""].filter(Boolean).join(" ");
             return (
-              <tr key={f.key} className={KEY_FIELD.test(f.key) ? "key" : ""}>
+              <tr key={f.key} className={cls} onDoubleClick={reopen} title={grey ? `${fromWords(f)} — double-click to override` : st === "need" && G ? "the installed unit's own number — type it from its datasheet; blank, the engine autosizes it" : undefined}>
                 <td title={f.key}>{f.label}{f.required ? <span className="src-warn" title="required"> *</span> : null}</td>
                 <td>
-                  {isSchedField(f) ? (
-                    <ScheduleSelect value={ruled ?? undefined} onValue={(v) => set(f.key, v ?? null)} schedules={p.schedules ?? []} availabilityRole={p.availabilityRole} blank={g ? `${g.value} (${g.source})` : f.note && /blank/i.test(f.note) ? `blank — ${f.note.replace(/^.*?(if|when)\s+(this\s+)?(field\s+)?(is\s+)?(left\s+)?blank[,:]?\s*/i, "").slice(0, 60)}` : "blank — the engine's default"} always="always on" role={/availab|operating_mode|fan/.test(f.key)} title={f.note ?? f.key} />
-                  ) : f.kind === "enum" ? (
-                    <select className={srcClass(src)} value={ruled !== null ? String(ruled) : ""} onChange={(e) => set(f.key, e.target.value)}>
-                      <option value="">{g ? `${g.value} (${g.source})` : `default: ${fmtDefault(f)}`}</option>
-                      {f.enum!.map((o) => <option key={o} value={o}>{o}</option>)}
-                    </select>
-                  ) : f.kind === "number" ? (
-                    <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-                      <NumInput className={srcClass(src)} value={typeof ruled === "number" ? eye(f).toEye(ruled) : null} onValue={(v) => set(f.key, v === null ? null : eye(f).fromEye(v))} disabled={isAuto} placeholder={g ? atEye(f, g.value) : fmtDefault(f)} min={f.min !== null ? (eye(f).converted ? eye(f).toEye(f.min) : f.min) : undefined} max={f.max !== null ? (eye(f).converted ? eye(f).toEye(f.max) : f.max) : undefined} title={f.note ?? f.key} />
-                      {f.autosizable && <button className={`chip${isAuto ? " on" : ""}`} onClick={() => set(f.key, isAuto ? null : "autosize")} title="the engine sizes it at the design days">autosize</button>}
-                    </span>
-                  ) : (
-                    <input type="text" className={srcClass(src)} value={ruled !== null ? String(ruled) : ""} placeholder={g ? String(g.value) : fmtDefault(f)} onChange={(e) => set(f.key, e.target.value)} title={f.note ?? f.key} />
-                  )}
+                  {grey ? <span className="fieldGivenValue">{st === "inert" ? "—" : st === "engine" ? (f.default === null ? "blank" : readEye(f, f.default)) : readEye(f, g!.value)}</span>
+                    : <span className="fieldEdit">{editor(f, src, g, ruled)}{back && <button className="chip" onClick={putBack} title={`put it back: ${fromWords(f, true)}`}>↺</button>}</span>}
                 </td>
                 <td className="muted" title={eye(f).converted ? `the engine's ${f.units}, converted by the IDD's own table` : f.units ?? ""}>{eye(f).label}</td>
-                <td className={srcClass(g ? g.source : "code-default")} title={g?.note ?? ""}>{g ? `${atEye(f, g.value)}${g.note ? ` — ${g.note.slice(0, 60)}${g.note.length > 60 ? "…" : ""}` : ""}` : fmtDefault(f)}{f.autosizable && !g ? " · autosizable" : ""}</td>
+                {G ? (
+                  <td className={st === "yours" && givenOf(f)?.source === "record" ? "src-warn" : "muted"} title={st === "yours" ? yoursWords(f, ruled) : fromWords(f)}>{st === "yours" ? yoursWords(f, ruled) : fromWords(f)}</td>
+                ) : (
+                  <td className={srcClass(g ? g.source : "code-default")} title={g?.note ?? ""}>{g ? `${atEye(f, g.value)}${g.note ? ` — ${g.note.slice(0, 60)}${g.note.length > 60 ? "…" : ""}` : ""}` : fmtDefault(f)}{f.autosizable && !g ? " · autosizable" : ""}</td>
+                )}
                 <td className="muted" title={f.note ?? ""}>{f.note ? (f.note.length > 80 ? `${f.note.slice(0, 78)}…` : f.note) : f.enum ? f.enum.join(" · ") : ""}</td>
               </tr>
             );

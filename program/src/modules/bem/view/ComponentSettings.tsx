@@ -20,15 +20,17 @@ import type { EpSchema, EpField } from "../core/epSchema.js";
 import type { BemInput } from "../core/bemInput.js";
 import type { BemModelOutcome } from "../pipeline.js";
 import type { FieldValue, SystemFields } from "../core/bemDb.js";
-import { type Assembly, type AsmNode, type CompiledAssembly, type ZoneAssign, NODE_LABEL, GROUP_OF, classOf, isResource, isAirLoop, isLoop, patchNode, detach, removeRoom, toggleZone, toggleThermostat, zonesOf, foldTerminals, TERMINAL_CLASSES, TERMINAL_FIELD, SUPPLY_SETPOINT_FIELD, TERMINAL_MIN_FRACTION, CHANGEOVERS, defaultTerminalFor, SUPPLEMENTAL_FIELD, COIL_MODELS, coilModelOf, ATTACH_LABEL, THERMOSTAT_SIDE_FIELD, servesByClass, substitute } from "../core/assembly.js";
+import { type Assembly, type AsmNode, type CompiledAssembly, type ZoneAssign, FAN_MODE_FIELD, NODE_LABEL, GROUP_OF, classOf, isResource, isAirLoop, isLoop, patchNode, detach, removeRoom, toggleZone, toggleThermostat, zonesOf, foldTerminals, TERMINAL_CLASSES, TERMINAL_FIELD, SUPPLY_SETPOINT_FIELD, TERMINAL_MIN_FRACTION, CHANGEOVERS, defaultTerminalFor, SUPPLEMENTAL_FIELD, COIL_MODELS, coilModelOf, ATTACH_LABEL, THERMOSTAT_SIDE_FIELD, servesByClass, substitute } from "../core/assembly.js";
 import { formOf, formKeys, GHX_TYPES, isGhxClass, CARD_KEYS } from "../core/componentForms.js";
 import { ComponentForm, Group, Row, Slider } from "./ComponentForm.js";
-import { DEHUMIDIFY_RH_FIELD, DEHUMIDIFY_RH_DEFAULT } from "../core/epAssemble.js";
+import { DEHUMIDIFY_RH_FIELD, DEHUMIDIFY_RH_DEFAULT, parentGivenOf } from "../core/epAssemble.js";
+import { fitWahp } from "../core/equipmentFit.js";
+import type { WahpRecord } from "../core/equipmentRecord.js";
 import { HVAC_LABELS, capabilityOf } from "../core/bemSystems.js";
 import { OUT_OF_REACH } from "../core/bemIdf.js";
 import type { HvacRuling } from "../core/bemDb.js";
 import { GROUP_COLOR, zoneColor } from "./SystemsAssembly.js";
-import { FieldTable, RefButton, ScheduleSelect } from "./SystemOptions.js";
+import { FieldTable, RefButton, ScheduleSelect, type FieldGuide } from "./SystemOptions.js";
 import { srcClass, NumInput } from "./bemUi.js";
 import { qaRowsByNode } from "./SystemQaPanel.js";
 import { flowAtEye, flowFromEye, flowUnit, fmtFlow, fmtWattsPerFlow, L_S_PER_CFM, unitAtEye } from "../core/units.js";
@@ -84,7 +86,7 @@ export interface SettingsProps {
 /** THE INSTALLED UNIT (2026-11-30, the user: "We need to record the correct equipment models in IDF"): a card names its equipment record —
  *  the maker's published numbers the project holds — and the generator writes the unit from it in place of autosizing; none named, the
  *  engine's example and its sizing stand, as the census says */
-export function InstalledUnit({ cls, value, records, onValue }: { cls: string; value: unknown; records: EquipmentRecord[] | undefined; onValue: (key: string | undefined) => void }): React.ReactElement | null {
+export function InstalledUnit({ cls, value, records, onValue, guide }: { cls: string; value: unknown; records: EquipmentRecord[] | undefined; onValue: (key: string | undefined) => void; guide?: boolean }): React.ReactElement | null {
   const kinds = kindsForClass(cls);
   if (!kinds.length) return null;
   const fit = (records ?? []).filter((r) => kinds.includes(r.kind));
@@ -92,7 +94,7 @@ export function InstalledUnit({ cls, value, records, onValue }: { cls: string; v
   const rec = fit.find((r) => r.key === cur);
   const missing = !!cur && !rec;
   return (
-    <div className="sysZones" title={rec ? `${recordWords(rec)} — ${rec.sources.map((x) => [x.title, x.doc, x.edition].filter(Boolean).join(", ")).join(" · ")}` : "the project's equipment records (library/equipment.json) that fit this card"}>
+    <div className={`sysZones${guide && !cur && fit.length ? " fieldNeed" : ""}`} title={rec ? `${recordWords(rec)} — ${rec.sources.map((x) => [x.title, x.doc, x.edition].filter(Boolean).join(", ")).join(" · ")}` : "the project's equipment records (library/equipment.json) that fit this card"}>
       <span className="muted">installed unit </span>
       <select className={srcClass(cur ? "user" : "code-default")} value={cur} onChange={(e) => onValue(e.target.value || undefined)}>
         <option value="">— none: the engine's example, autosized —</option>
@@ -474,6 +476,23 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
   const feederName = drawn?.fedBy ? (p.asm.nodes.find((x) => x.id === drawn.fedBy)?.ident?.trim() || p.asm.nodes.find((x) => x.id === drawn.fedBy)?.label || "the unit") : "the unit";
   // an air parent's own ruling, for its control and changeover selects
   const own = n.kind === "component" ? p.compiled.hvac.find((h) => h.id === p.compiled.rulingIds[n.id]) ?? null : null;
+  // THE INPUTS' GUIDE (2026-12-01, the user: "highlighting the rows in the input list that need input based on installed unit data … greying
+  // out of other inputs that can be activated for override by double clicking"): what the generator writes on this card's air-loop parent
+  // without the card's values — the same function it writes with (parentGivenOf), the airflows from the installed unit's record when one
+  // is named and fits — so a greyed row states what the IDF carries. A card the generator does not write keeps the plain table
+  const recKey = typeof n.fields?.[EQUIPMENT_FIELD] === "string" ? String(n.fields[EQUIPMENT_FIELD]) : "";
+  const rec = recKey ? (p.equipment ?? []).find((r) => r.key === recKey) ?? null : null;
+  const fieldGuide = ((): { guide: FieldGuide; given: Record<string, { value: FieldValue; source: string }> } | null => {
+    if (!own?.wired || own.wired.parent !== cls) return null;
+    let supply: ReturnType<typeof fitWahp>["supply"] | undefined;
+    if (rec?.kind === "water-to-air-heat-pump") { try { const fit = fitWahp(rec as WahpRecord); if (!fit.refused.length) supply = fit.supply; } catch { /* the card's refusal says why */ } }
+    const pg = parentGivenOf({ ...own.wired, id: own.id }, supply);
+    const given: Record<string, { value: FieldValue; source: string }> = {};
+    for (const [k, v] of Object.entries(pg.given)) given[k] = { value: v, source: pg.record.includes(k) ? "record" : v === "autosize" ? "code-default" : "dataset" };
+    const takes = kindsForClass(cls).length > 0 && (p.equipment ?? []).some((r) => kindsForClass(cls).includes(r.kind));
+    const inert: Record<string, string> = own.wired.control === "SetPoint" ? { [FAN_MODE_FIELD]: "the engine does not read it under SetPoint control (its IDD note); the blower runs whenever the zones' vote has the unit on" } : {};
+    return { guide: { record: supply && rec ? recordWords(rec) : null, takesRecord: takes, inert }, given };
+  })();
   // ONE HEAT PUMP PER THERMOSTAT (2026-09-13): a WaterToAir card on several T-on zones is written as a unit per zone, each with this card's settings
   const units = n.kind === "component" && p.compiled.splitIds?.[n.id] ? p.compiled.hvac.filter((h) => p.compiled.splitIds[n.id]!.includes(h.id)) : own ? [own] : [];
   const ownUnit = feeder && drawn?.fedBy && p.compiled.splitIds?.[drawn.fedBy] ? feeder.id : null;
@@ -491,7 +510,7 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
         <span className="muted" title="the EnergyPlus class this card is; right-click the card on the sheet to change it or remove it"> · {cls}</span>
         <RefButton cls={cls} ioRef={p.ioRef} />
       </div>
-      <InstalledUnit cls={cls} value={n.fields?.[EQUIPMENT_FIELD]} records={p.equipment} onValue={(k) => setField(EQUIPMENT_FIELD, k)} />
+      <InstalledUnit cls={cls} value={n.fields?.[EQUIPMENT_FIELD]} records={p.equipment} onValue={(k) => setField(EQUIPMENT_FIELD, k)} guide={!!fieldGuide} />
       {n.from && <div className={srcClass("file")} title={`${n.from.file} #${n.from.fileExpressId}`}>from the file: {n.from.name}{n.from.system ? ` · on ${n.from.system}` : ""}</div>}
       {refused.length > 0 && <div className="src-warn">refused: {refused.join(" · ")}</div>}
       {cautions.filter((t) => /switched off on this Zone card/.test(t)).map((t) => <div key={t} className="src-warn">⚠ {t}</div>)}
@@ -588,7 +607,8 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
       )}
       {!spec && n.kind !== "exhaust" && n.kind !== "zone" && !isResource(n.kind) && cls !== "AirLoopHVAC:UnitaryHeatPump:WaterToAir" && p.schema && (
         <FieldTable cls={n.kind === "wholehouse" && n.vent?.kind === "HeatRecovery" ? "HVACTemplate:Zone:IdealLoadsAirSystem" : cls} schema={p.schema} values={n.fields} onValues={(fields) => set((x) => { const m = { ...x }; if (fields) m.fields = fields; else delete m.fields; return m; })}
-          skip={new RegExp(`${skip.source}${attachedKeys.size ? `|^(${[...attachedKeys].join("|")})$` : ""}`)} title={n.attached?.length ? "the attached coils set their fields" : undefined} imperial={p.imperial} ioRef={p.ioRef} schedules={p.schedules} availabilityRole={p.availabilityRole} />
+          skip={new RegExp(`${skip.source}${attachedKeys.size ? `|^(${[...attachedKeys].join("|")})$` : ""}`)} title={n.attached?.length ? "the attached coils set their fields" : undefined} imperial={p.imperial} ioRef={p.ioRef} schedules={p.schedules} availabilityRole={p.availabilityRole}
+          {...(fieldGuide ? { guide: fieldGuide.guide, given: fieldGuide.given } : {})} key={fieldGuide ? `${n.id}|guided` : n.id} />
       )}
       {!p.schema && <div className="src-warn">Energy+.schema.epJSON is not read — no field can be offered</div>}
     </div>

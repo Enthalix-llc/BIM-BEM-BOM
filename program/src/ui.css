@@ -599,6 +599,22 @@ input.src-dataset, select.src-dataset { color: var(--src-dataset); }
 .sysFieldsEdit input[type="text"] { width: 9em; font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; background: #0f1319; border: 1px solid var(--line); color: var(--text); border-radius: 3px; padding: 1px 4px; }
 .sysFieldsEdit select { max-width: 14em; font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; background: #0f1319; border: 1px solid var(--line); color: var(--text); border-radius: 3px; }
 .sysFieldsEdit tr.key td:first-child { color: var(--text); }
+/* THE INPUTS' GUIDE (2026-12-01): highlighted = the installed unit's number this card needs; greyed = the record's, the program's or the
+   engine's, double-clicked to override; yours = typed on the card */
+.fieldGuide { font-size: 10.5px; line-height: 1.4; margin: 2px 0 4px; padding: 3px 6px; border-left: 2px solid var(--line); color: var(--muted); }
+.fieldGuide .fieldGuideNeed { color: var(--src-user); font-weight: 600; }
+.fieldGuide .fieldGuideGrey { color: var(--text); opacity: .5; }
+.sysFieldsEdit tr.fieldNeed td { background: color-mix(in srgb, var(--src-user) 13%, transparent); }
+.sysFieldsEdit tr.fieldNeed td:first-child { box-shadow: inset 3px 0 0 var(--src-user); color: var(--text); font-weight: 600; }
+.sysFieldsEdit tr.fieldGiven td { opacity: .45; }
+.sysFieldsEdit tr.fieldGiven { cursor: pointer; user-select: none; }
+.sysFieldsEdit tr.fieldGiven:hover td { opacity: .75; }
+.sysFieldsEdit .fieldGivenValue { font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; color: var(--muted); }
+.sysFieldsEdit tr.fieldYours td:first-child, .sysFieldsEdit tr.fieldOpen td:first-child { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--src-user) 45%, transparent); }
+.sysFieldsEdit .fieldEdit { display: flex; gap: 4px; align-items: center; max-width: 100%; min-width: 0; }
+.sysFieldsEdit .fieldEdit > select, .sysFieldsEdit .fieldEdit > input { min-width: 0; flex: 1 1 auto; }
+.sysFieldsEdit .fieldEdit > .chip { flex: 0 0 auto; }
+.sysZones.fieldNeed { background: color-mix(in srgb, var(--src-user) 13%, transparent); box-shadow: inset 3px 0 0 var(--src-user); padding-left: 6px; }
 .sysApplied { font-size: 10.5px; display: flex; flex-direction: column; gap: 2px; }
 .sysApplied .row { display: flex; gap: 6px; flex-wrap: wrap; }
 .sysStaged { color: var(--src-user); font-size: 10px; }

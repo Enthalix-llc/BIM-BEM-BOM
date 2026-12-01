@@ -402,6 +402,38 @@ export function groundHeatExchanger(schema: EpSchema, loopId: string, name: stri
   return { objects: out, refused, words };
 }
 
+/** WHAT THE GENERATOR WRITES ON AN AIR LOOP'S PARENT (2026-12-01, the user: "highlighting the rows in the input list that need input based on
+ *  installed unit data … greying out of other inputs"): every field the program gives the parent — its nodes and parts, the control, the
+ *  stated temperatures, the airflows (the installed unit's record when one is named, else autosize) — and which of them the record gave.
+ *  One function: generateAirLoop writes from it and the card's input table reads it, so the table states what the IDF will carry */
+export function parentGivenOf(A: GenAirLoop, supply?: WahpFit["supply"]): { given: Record<string, string | number>; record: string[] } {
+  const id = sanitizeIdfName(A.id);
+  const ervs = A.oa?.zoneM3s, switched = !!A.oa?.switched && !!ervs, throughUnit = !!A.oa && (!ervs || switched);
+  const parentIn = throughUnit ? nodes.mixedAir(id) : nodes.airSupplyIn(id);
+  const fanName = `${id} Supply Fan`, coolName = `${id} Cooling Coil`, heatName = `${id} Heating Coil`, suppName = `${id} Supplemental Coil`;
+  const U = supply ? { supply } : undefined;
+  const given: Record<string, string | number> = {
+    availability_schedule_name: "", air_inlet_node_name: parentIn, air_outlet_node_name: nodes.airSupply(id),
+    controlling_zone_or_thermostat_location: A.controlZone,
+    supply_air_flow_rate: "autosize", supply_air_fan_object_type: A.fan.cls, supply_air_fan_name: fanName,
+    supply_fan_object_type: A.fan.cls, supply_fan_name: fanName, fan_placement: "BlowThrough",
+    // the convergence of the part-load iteration: 1/n on a card written as n units (the user's rule, 2026-09-14), else the engine's 0.001
+    heating_coil_object_type: A.heating.cls, heating_coil_name: heatName, heating_convergence: A.convergence ?? 0.001,
+    cooling_coil_object_type: A.cooling.cls, cooling_coil_name: coolName, cooling_convergence: A.convergence ?? 0.001,
+    ...(A.supplemental ? { supplemental_heating_coil_object_type: A.supplemental.cls, supplemental_heating_coil_name: suppName } : {}),
+    maximum_supply_air_temperature_from_supplemental_heater: 50, maximum_supply_air_temperature: 50,
+    maximum_outdoor_dry_bulb_temperature_for_supplemental_heater_operation: 21,
+    control_type: A.control ?? "Load",
+    cooling_supply_air_flow_rate_method: "SupplyAirFlowRate", cooling_supply_air_flow_rate: "autosize",
+    heating_supply_air_flow_rate_method: "SupplyAirFlowRate", heating_supply_air_flow_rate: "autosize",
+    no_load_supply_air_flow_rate_method: "SupplyAirFlowRate", no_load_supply_air_flow_rate: "autosize",
+    // the installed unit's own airflows (2026-11-30): its top cooling and heating speeds, the no-load its lowest
+    ...(U ? { supply_air_flow_rate: sig(Math.max(U.supply.coolingM3s, U.supply.heatingM3s)), cooling_supply_air_flow_rate: sig(U.supply.coolingM3s),
+      heating_supply_air_flow_rate: sig(U.supply.heatingM3s), no_load_supply_air_flow_rate: sig(U.supply.noLoadM3s) } : {}),
+  };
+  return { given, record: U ? ["supply_air_flow_rate", "cooling_supply_air_flow_rate", "heating_supply_air_flow_rate", "no_load_supply_air_flow_rate"] : [] };
+}
+
 /** ONE AIR LOOP: the parent on its supply branch, a terminal per zone through the supply path, the zones' return through the
  *  return path. Without an outdoor-air system the loop's supply inlet and its demand outlet are ONE node — the return. */
 export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: VsSet; erv?: ErvRecord } = {}): { objects: ResolvedObject[]; refused: string[]; waterBranches: GenPlantLoop["demand"]; usesVs: boolean; usesEquationFit: boolean; oaSpec?: string } {
@@ -515,30 +547,12 @@ export function generateAirLoop(schema: EpSchema, A: GenAirLoop, sets: { vs?: Vs
   if (waterCoil(A.heating.cls)) waterBranches.push({ cls: A.heating.cls, name: heatName, inlet: nodes.heatWaterIn(id), outlet: nodes.heatWaterOut(id) });
   if (waterBranches.length && !A.loop) refused.push(`${A.id}'s coils take water and it is on no loop — connect its water side to a ground or plant loop`);
 
-  const parentGiven: Record<string, string | number> = {
-    availability_schedule_name: "", air_inlet_node_name: parentIn, air_outlet_node_name: nodes.airSupply(id),
-    controlling_zone_or_thermostat_location: A.controlZone,
-    supply_air_flow_rate: "autosize", supply_air_fan_object_type: A.fan.cls, supply_air_fan_name: fanName,
-    supply_fan_object_type: A.fan.cls, supply_fan_name: fanName, fan_placement: "BlowThrough",
-    // the convergence of the part-load iteration: 1/n on a card written as n units (the user's rule, 2026-09-14), else the engine's 0.001
-    heating_coil_object_type: A.heating.cls, heating_coil_name: heatName, heating_convergence: A.convergence ?? 0.001,
-    cooling_coil_object_type: A.cooling.cls, cooling_coil_name: coolName, cooling_convergence: A.convergence ?? 0.001,
-    ...(A.supplemental ? { supplemental_heating_coil_object_type: A.supplemental.cls, supplemental_heating_coil_name: suppName } : {}),
-    maximum_supply_air_temperature_from_supplemental_heater: 50, maximum_supply_air_temperature: 50,
-    maximum_outdoor_dry_bulb_temperature_for_supplemental_heater_operation: 21,
-    control_type: A.control ?? "Load",
-    cooling_supply_air_flow_rate_method: "SupplyAirFlowRate", cooling_supply_air_flow_rate: "autosize",
-    heating_supply_air_flow_rate_method: "SupplyAirFlowRate", heating_supply_air_flow_rate: "autosize",
-    no_load_supply_air_flow_rate_method: "SupplyAirFlowRate", no_load_supply_air_flow_rate: "autosize",
-    // the installed unit's own airflows (2026-11-30): its top cooling and heating speeds, the no-load its lowest
-    ...(U ? { supply_air_flow_rate: sig(Math.max(U.supply.coolingM3s, U.supply.heatingM3s)), cooling_supply_air_flow_rate: sig(U.supply.coolingM3s),
-      heating_supply_air_flow_rate: sig(U.supply.heatingM3s), no_load_supply_air_flow_rate: sig(U.supply.noLoadM3s) } : {}),
-  };
+  const pg = parentGivenOf(A, U?.supply);
   // under SetPoint the UnitarySystem does not read the blower's operating mode (its IDD note) — not written, so the IDF does not
   // claim a cycling blower the engine ignores; the card says so (assembly.ts, FAN_MODE_FIELD)
   const parentFields = A.control === "SetPoint" && A.fields?.[FAN_MODE_FIELD] !== undefined ? Object.fromEntries(Object.entries(A.fields).filter(([k]) => k !== FAN_MODE_FIELD)) : A.fields;
-  const parent = objectOf(schema, A.parent, id, parentFields, parentGiven);
-  if (parent && U) markRecord(parent, ["supply_air_flow_rate", "cooling_supply_air_flow_rate", "heating_supply_air_flow_rate", "no_load_supply_air_flow_rate"]);
+  const parent = objectOf(schema, A.parent, id, parentFields, pg.given);
+  if (parent && pg.record.length) markRecord(parent, pg.record);
   if (parent) out.push(parent); else refused.push(`${A.parent} is not in the schema`);
   // THE HUMIDISTAT for CoolReheat (2026-09-14): in the control zone, humidifying 0 % (no humidifier in the unit), dehumidifying at the
   // card's setpoint or the engine's own example's (HeatPumpWaterToAirWithRHControl.idf, its dehumidifying schedule's first block: 50 %)
