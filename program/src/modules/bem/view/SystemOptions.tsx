@@ -21,20 +21,34 @@ import { unitAtEye } from "../core/units.js";
 import { ioRefFor, type IoReference } from "../core/ioReference.js";
 import { scheduleMark, scheduleRefOfMark, markerWord } from "../core/scheduleMark.js";
 import { scheduleFileName, type ScheduleProfile, type ScheduleRef } from "../core/schedules.js";
+import { fanCycles } from "../core/assembly.js";
 
 /** THE SCHEDULE DROPDOWN (user, 2026-09-14): a `*_schedule_name` field offers the writer's own (blank = the engine's default for that field,
  *  always on), the SCHEDULES › HVAC availability role, and the library's schedules that fit an on/off or fraction field (0…1) by file — the
  *  pick rides in the card's fields as a marker the writer resolves; the schedule is emitted once. Nothing is authored. */
-export function ScheduleSelect(p: { value: FieldValue | undefined; onValue: (v: string | undefined) => void; schedules: ScheduleProfile[]; availabilityRole?: ScheduleRef | null; blank: string; always?: string; role?: boolean; className?: string; title?: string }): React.ReactElement {
+/** A FAN OPERATING MODE schedule's two constants by what they MEAN (the user, 2026-12-02: the ADU's read "always off" — "Don't we need a
+ *  thermostat control schedule, always available, but cycles when thermostat calls for operation?"). The engine's own words on the field:
+ *  "a value of 0 indicates cycling fan mode (supply air fan cycles on and off in tandem with the cooling or heating coil). Any other
+ *  schedule value indicates continuous fan mode". The program's constant 0 (`@never`) is therefore CYCLING here, never "off"; whether
+ *  the unit may run at all is its Availability Schedule's */
+export const FAN_MODE_WORDS = {
+  cycling: "0 — cycling: the fan runs only while the thermostat calls (with the coil)",
+  continuous: "1 — continuous: the fan runs all the time the unit is available",
+} as const;
+export const isFanModeField = (key: string): boolean => /operating_mode_schedule/.test(key);
+export function ScheduleSelect(p: { value: FieldValue | undefined; onValue: (v: string | undefined) => void; schedules: ScheduleProfile[]; availabilityRole?: ScheduleRef | null; blank: string; always?: string; role?: boolean; className?: string; title?: string;
+  /** a fan operating mode field: the two constants offered by their meaning (cycling · continuous) */
+  fanMode?: boolean }): React.ReactElement {
   const v = typeof p.value === "string" ? p.value : "";
   const byFile = new Map<string, ScheduleProfile[]>();
   for (const s of p.schedules) { const f = scheduleFileName(s.file); (byFile.get(f) ?? byFile.set(f, []).get(f)!).push(s); }
   const ref = scheduleRefOfMark(v);
-  const known = !v || v === "@always" || v === "@hvac-availability" || (ref && p.schedules.some((s) => s.name.toLowerCase() === ref.name.toLowerCase()));
+  const known = !v || v === "@always" || v === "@hvac-availability" || (p.fanMode && v === "@never") || (ref && p.schedules.some((s) => s.name.toLowerCase() === ref.name.toLowerCase()));
   return (
     <select className={p.className ?? srcClass(v ? "user" : "code-default")} value={v} onChange={(e) => p.onValue(e.target.value || undefined)} title={p.title}>
       <option value="">{p.blank}</option>
-      {p.always && <option value="@always">{p.always}</option>}
+      {p.fanMode && <option value="@never">{FAN_MODE_WORDS.cycling}</option>}
+      {p.fanMode ? <option value="@always">{FAN_MODE_WORDS.continuous}</option> : p.always && <option value="@always">{p.always}</option>}
       {p.role !== false && <option value="@hvac-availability">SCHEDULES › HVAC availability{p.availabilityRole ? ` — ${p.availabilityRole.name}` : " (not ruled yet: always available)"}</option>}
       {[...byFile].map(([f, ss]) => <optgroup key={f} label={f}>{ss.map((s) => <option key={`${f}|${s.name}`} value={scheduleMark({ file: f, name: s.name })}>{s.name}{s.constant !== null ? ` (constant ${s.constant})` : ""}</option>)}</optgroup>)}
       {!known && <option value={v}>{markerWord(v) ?? v} (not in the library)</option>}
@@ -126,6 +140,7 @@ export function FieldTable(p: { cls: string; schema: EpSchema; values: SystemFie
   // what a row reads without the card's value, in words — the record's, the program's or the engine's; `of` the possessive form ("the record's 1800 cfm")
   const fromWords = (f: EpField, of = false): string => {
     if (G?.inert?.[f.key]) return `not written — ${G.inert[f.key]}`;
+    if (isFanModeField(f.key) && !givenOf(f)) return `${of ? "the engine's blank:" : "blank — the engine's default:"} ${fanCycles(p.cls, {}) ? "cycling" : "continuous"}`;
     const g = givenOf(f), u = eye(f).label ? ` ${eye(f).label}` : "";
     const num = (v: FieldValue | null | undefined): string => (typeof numOf(f, v) === "number" ? u : "");
     if (g?.source === "record") return `${of ? "the record's" : "the installed unit's record:"} ${readEye(f, g.value)}${num(g.value)}`;
@@ -144,7 +159,7 @@ export function FieldTable(p: { cls: string; schema: EpSchema; values: SystemFie
     const isAuto = typeof ruled === "string" && /^autosize$/i.test(ruled);
     const blankWord = g ? (G ? fromWords(f) : `${g.value} (${g.source})`) : `default: ${fmtDefault(f)}`;
     return isSchedField(f) ? (
-      <ScheduleSelect value={ruled ?? undefined} onValue={(v) => set(f.key, v ?? null)} schedules={p.schedules ?? []} availabilityRole={p.availabilityRole} blank={g ? blankWord : f.note && /blank/i.test(f.note) ? `blank — ${f.note.replace(/^.*?(if|when)\s+(this\s+)?(field\s+)?(is\s+)?(left\s+)?blank[,:]?\s*/i, "").slice(0, 60)}` : "blank — the engine's default"} always="always on" role={/availab|operating_mode|fan/.test(f.key)} title={f.note ?? f.key} />
+      <ScheduleSelect value={ruled ?? undefined} onValue={(v) => set(f.key, v ?? null)} schedules={p.schedules ?? []} availabilityRole={p.availabilityRole} blank={isFanModeField(f.key) && !g ? `blank — the engine's default for this class: ${fanCycles(p.cls, {}) ? "cycling" : "continuous"}` : g ? blankWord : f.note && /blank/i.test(f.note) ? `blank — ${f.note.replace(/^.*?(if|when)\s+(this\s+)?(field\s+)?(is\s+)?(left\s+)?blank[,:]?\s*/i, "").slice(0, 60)}` : "blank — the engine's default"} always="always on" role={/availab|operating_mode|fan/.test(f.key)} fanMode={isFanModeField(f.key)} title={f.note ?? f.key} />
     ) : f.kind === "enum" ? (
       <select className={srcClass(src)} value={ruled !== null ? String(ruled) : ""} onChange={(e) => set(f.key, e.target.value)}>
         <option value="">{blankWord}</option>
