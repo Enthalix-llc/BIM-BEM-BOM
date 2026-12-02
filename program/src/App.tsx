@@ -5338,7 +5338,7 @@ export function App(): React.ReactElement {
                     return `${room} → ${r.note}`;
                   }}
                   emptyText={<><div><b>ELECTRICAL — the assembly</b></div><div>drag a PV array, an inverter, a load center, a meter and the utility from the bench below, and connect DC out → DC in, AC out → AC in, Grid → Grid; drag a space from LEVELS · SPACES onto a load center to put its zone on it — or <b>make the sheet from the file</b> in the column: an array per roof face, wired. Select an array to tick its panels in the column.</div><div className="muted">nothing drawn here changes the model until Save.</div></>} />
-              : <SystemsAssembly key="mech" asm={asm} assign={asmAssign} onChange={setAssembly} sel={asmSel} onSel={setAsmSel} compiled={asmCompiled} catalogue={catalogue} qa={asmQa} notWritten={asmNotWritten} migration={asmMigration} onMigrationSeen={() => setAsmMigration([])} equipment={equipRef.current.records} />}
+              : <SystemsAssembly key="mech" asm={asm} assign={asmAssign} onChange={setAssembly} sel={asmSel} onSel={setAsmSel} compiled={asmCompiled} catalogue={catalogue} qa={asmQa} notWritten={asmNotWritten} migration={asmMigration} onMigrationSeen={() => setAsmMigration([])} />}
           </div>
         )}
         {costView && (

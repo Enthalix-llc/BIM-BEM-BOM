@@ -5,7 +5,7 @@
 // be abbreviated to give clarity (WSHP for water source to air heat pump, WWHP for water to water heat pump, ERV for Energy Recovery
 // Ventilator)"). One name per card, read the same on the bench tile, the card's title and the column's name box: the user's own name
 // when they typed one, else the component's SHORT name (the catalogue's `short`). The long name and what the component is go in the
-// hover tip. Nothing here is written into the model: a card's stored label (the bench's long name, kept so the rulings' names do not
+// bench tile's hover tip, in the frame under the view (2026-12-02: a card on the sheet has its details in the right column). Nothing here is written into the model: a card's stored label (the bench's long name, kept so the rulings' names do not
 // move) is read as the default when it is one of the program's own names.
 
 import { CATALOGUE, type CatEntry } from "./epCatalogue.js";
@@ -77,7 +77,7 @@ export function shortWords(short: string): string | null {
   return words.join(", ") === parts.join(", ") ? null : words.join(", ");
 }
 
-/** THE HOVER TIP's words: the name and what it abbreviates, what the component is, the EnergyPlus object it writes, and its coils or
+/** THE BENCH TILE'S TIP (AssemblyBench): the name and what it abbreviates, what the component is, the EnergyPlus object it writes, and its coils or
  *  installed unit when it has them */
 export function cardExplain(n: CardLike, cat?: CatLike | null, record?: string | null): { head: string; lines: string[] } {
   const short = shortOf(n, cat), own = ownName(n, cat), words = shortWords(short);

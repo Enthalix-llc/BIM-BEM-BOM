@@ -19,9 +19,8 @@ import { isNarrow } from "../core/assembly.js";
 import { QA_RULES, type SystemQaRow } from "../core/systemQa.js";
 import { registerDropTarget, registerFit, type DragPayload } from "./assemblyDrag.js";
 import type { Catalogue } from "../core/epCatalogue.js";
-import { cardTitle, cardExplain, shortOf } from "../core/cardNames.js";
+import { cardTitle, shortOf } from "../core/cardNames.js";
 import { CATALOGUE } from "../core/epCatalogue.js";
-import { EQUIPMENT_FIELD, recordWords, type EquipmentRecord } from "../core/equipmentRecord.js";
 
 /** the group's colour — the bar on the node, the tile in the bench */
 export const GROUP_COLOR: Record<string, string> = { "ZONE EQUIPMENT": "#3b6fd6", "AIR LOOP": "#3fa86b", COILS: "#2f9e9e", "PLANT LOOP": "#d6553b", RESOURCE: "#8a6d3b", CONTROLS: "#7a7f8c" };
@@ -58,12 +57,13 @@ interface PortCtx { arm: Arm | null; takes: (n: AsmNode, q: Port) => boolean; on
 const PortContext = createContext<PortCtx>({ arm: null, takes: () => false, onMenu: () => undefined, onPick: () => undefined, ports: (n) => PORTS[n.kind], narrow: () => false, tip: () => undefined });
 
 interface AsmData extends Record<string, unknown> { node: AsmNode; label: string; sub: string;
-  /** THE CARD'S HOVER TIP (user, 2026-12-02: "Pushing over a component card should show a tooltip explaining the component") */
-  explain: { head: string; lines: string[] }; color: string; refused: string[]; cautions: string[]; notWritten: string[]; qa: SystemQaRow[]; zones: string[]; rooms: string[]; onRoomOut: (id: string, room: string) => void; onToggle: (id: string) => void; onThermostat: (id: string) => void;
+  /** no hover tip on the card itself (user, 2026-12-02: "The tooltip for components should occur in the frame not the main view, as the main
+   *  view has its details showing in right column") — what a component IS is the bench tile's tip (AssemblyBench), a placed card's the column */
+  color: string; refused: string[]; cautions: string[]; notWritten: string[]; qa: SystemQaRow[]; zones: string[]; rooms: string[]; onRoomOut: (id: string, room: string) => void; onToggle: (id: string) => void; onThermostat: (id: string) => void;
   /** a LOAD CENTER's zones (ELECTRICAL, 2026-10-23), null on every other card; a right-click on one takes it off */
   held: string[] | null; onZoneOut: (id: string, zone: string) => void }
 /** a line of a hover tip: the QA's own colours — ok, gap, n/a */
-interface TipLine { kind: "ok" | "gap" | "na" | "info"; text: string }
+interface TipLine { kind: "ok" | "gap" | "na"; text: string }
 type AsmFlowNode = Node<AsmData, "asm">;
 interface EdgeData extends Record<string, unknown> { points?: XY[]; onPoints: (id: string, pts: XY[]) => void; onMenu: (id: string, x: number, y: number) => void }
 type AsmFlowEdge = Edge<EdgeData, "ortho">;
@@ -76,13 +76,9 @@ function AsmNodeView(p: NodeProps<AsmFlowNode>): React.ReactElement {
   const narrow = ctx.narrow(n);
   const { w, h } = nodeSize(n, ports, narrow);
   const bar = d.color;
-  // the card's own tip on hover; a mark's tip over it while the pointer is on the mark, the card's again when it leaves the mark
-  // a Zone card is the sheet's own (its rooms, its T): no component to explain, so no card tip — its marks' tips as before
-  const cardTip = (e: React.MouseEvent): void => { if (n.kind === "zone") ctx.tip(null); else ctx.tip(e, d.explain.head, d.explain.lines.map((t) => ({ kind: "info" as const, text: t }))); };
-  const markLeave = (e: React.MouseEvent): void => cardTip(e);
+  const markLeave = (): void => ctx.tip(null);
   return (
-    <div className={`asmNode${p.selected ? " sel" : ""}${d.refused.length ? " refused" : ""}${loop ? " loop" : ""}${n.kind === "zone" ? " zoneBox" : ""}${narrow ? " narrow" : ""}`} style={n.kind === "zone" ? { width: w, minHeight: h, borderColor: bar, borderLeftColor: bar } : { width: w, minHeight: h, borderLeftColor: bar }}
-      onMouseEnter={cardTip} onMouseLeave={() => ctx.tip(null)}>
+    <div className={`asmNode${p.selected ? " sel" : ""}${d.refused.length ? " refused" : ""}${loop ? " loop" : ""}${n.kind === "zone" ? " zoneBox" : ""}${narrow ? " narrow" : ""}`} style={n.kind === "zone" ? { width: w, minHeight: h, borderColor: bar, borderLeftColor: bar } : { width: w, minHeight: h, borderLeftColor: bar }}>
       {/* a zone card SAYS it is one (user, 2026-10-16: "doesn't state what those cards represent") */}
       {n.kind === "zone" && <div className="asmKindTag" style={{ color: bar }} title="a thermal ZONE: its rooms run as one air volume on one thermostat; what joins its Loc (top) serves it">ZONE</div>}
       <div className="asmTitle">{d.label}</div>
@@ -225,8 +221,6 @@ export interface AssemblyProps {
   onZoneOut?: (id: string, zone: string) => void;
   /** the component catalogue: a card that IS an EnergyPlus class takes its connectors from it */
   catalogue?: Catalogue | null;
-  /** the project's equipment records: a card naming its installed unit says which in its hover tip */
-  equipment?: EquipmentRecord[];
   /** the system QA's rows per card (2026-09-13), read back from bem.db through qaRowsByNode */
   qa?: Map<string, SystemQaRow[]>;
   /** THE "NOT WRITTEN" MARK (2026-09-15): what the SAVED model refused, per card (refusedByNode over bem.db's systems rows) */
@@ -245,7 +239,6 @@ function Canvas(p: AssemblyProps): React.ReactElement {
   const wrap = useRef<HTMLDivElement>(null);
   // THE CARD'S TITLE (user, 2026-12-02): the user's own name, else the component's short name — the bench tile's and the column's (cardNames.ts)
   const label = (n: AsmNode): string => (n.kind === "zone" ? n.label ?? NODE_LABEL[n.kind] : cardTitle(n, p.catalogue));
-  const recordOf = (n: AsmNode): string | null => { const k = n.fields?.[EQUIPMENT_FIELD]; const r = typeof k === "string" && k ? (p.equipment ?? []).find((x) => x.key === k) : undefined; return r ? recordWords(r) : typeof k === "string" && k ? `${k} (not in the project's library)` : null; };
   const sub = (n: AsmNode): string => classOf(n);
   // WHAT A CARD SERVES (2026-10-16): the ZONES tab's assignment AND every Zone card joined to it by Loc — the line drawn is a serving
   // too ("Ideal loads" serving two Zone cards read "serves —")
@@ -280,8 +273,8 @@ function Canvas(p: AssemblyProps): React.ReactElement {
   const onZoneOut = useCallback((id: string, zone: string) => { pRef.current.onZoneOut?.(id, zone); }, []);
   const toFlow = useCallback((a: Assembly, selected: string | null): AsmFlowNode[] => a.nodes.map((n) => ({
     id: n.id, type: "asm" as const, position: { x: n.x, y: n.y }, selected: n.id === selected,
-    data: { node: n, label: label(n), sub: sub(n), explain: cardExplain(n, p.catalogue, recordOf(n)), color: cardColor(n, p.catalogue), refused: refusedOf.get(n.id) ?? [], cautions: cautionsOf.get(n.id) ?? [], notWritten: p.notWritten?.get(n.id) ?? [], qa: p.qa?.get(n.id) ?? [], zones: servedBy(n.id), rooms: n.rooms ?? [], onRoomOut, onToggle, onThermostat, held: p.heldOf?.(n) ?? null, onZoneOut },
-  })), [refusedOf, cautionsOf, p.qa, p.notWritten, p.assign, p.equipment, onRoomOut, onToggle, onThermostat, onZoneOut]);   // eslint-disable-line react-hooks/exhaustive-deps
+    data: { node: n, label: label(n), sub: sub(n), color: cardColor(n, p.catalogue), refused: refusedOf.get(n.id) ?? [], cautions: cautionsOf.get(n.id) ?? [], notWritten: p.notWritten?.get(n.id) ?? [], qa: p.qa?.get(n.id) ?? [], zones: servedBy(n.id), rooms: n.rooms ?? [], onRoomOut, onToggle, onThermostat, held: p.heldOf?.(n) ?? null, onZoneOut },
+  })), [refusedOf, cautionsOf, p.qa, p.notWritten, p.assign, onRoomOut, onToggle, onThermostat, onZoneOut]);   // eslint-disable-line react-hooks/exhaustive-deps
   const [nodes, setNodes] = useState<AsmFlowNode[]>(() => toFlow(p.asm, p.sel));
   const dragging = useRef(false);
   useEffect(() => { if (!dragging.current) setNodes(toFlow(p.asm, p.sel)); }, [p.asm, p.sel, toFlow]);
@@ -514,7 +507,7 @@ function Canvas(p: AssemblyProps): React.ReactElement {
       {tip && (
         <div className="asmTip" ref={tipEl} style={{ left: tip.x, top: tip.y }}>
           <div className="tipHead">{tip.head}</div>
-          {tip.lines.map((l, i) => <div key={i} className={l.kind === "ok" ? "tipOk" : l.kind === "gap" ? "tipGap" : l.kind === "info" ? "tipInfo" : "tipNa"}>{l.text}</div>)}
+          {tip.lines.map((l, i) => <div key={i} className={l.kind === "ok" ? "tipOk" : l.kind === "gap" ? "tipGap" : "tipNa"}>{l.text}</div>)}
         </div>
       )}
       {!!p.migration?.length && (

@@ -726,7 +726,7 @@ input.src-dataset, select.src-dataset { color: var(--src-dataset); }
 .asmSection > h4 { flex: 0 0 auto; }
 /* the rail is max-content, never `auto`: a grid's auto column is compressible, and the shelf's head squeezed the vertical
    headers to 10 px — the labels were there and unreadable (measured 2026-09-11) */
-.asmBench { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 8px; }
+.asmBench { position: relative; flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 8px; }
 /* six headers need more height than the shelf has, and a scrollbar in a 19 px column ate the labels (measured
    2026-09-11: the buttons went to 10 px and the vertical text vanished) — it scrolls without a gutter instead */
 /* the shelves' rail and the shelf SCROLL, the bar shown (user, 2026-10-16: "need a scroll bar to access all card groups") */
@@ -772,6 +772,8 @@ input.src-dataset, select.src-dataset { color: var(--src-dataset); }
 /* ── 2026-09-13: the sheet's hover tips (native titles never showed inside the flow), the caution and QA marks, the narrow card, the fold entry */
 .asmTip { position: absolute; z-index: 30; max-width: 380px; padding: 6px 8px; background: #1f2530; color: #f2f4f7; font: 11px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; border-radius: 4px; box-shadow: 0 2px 10px rgba(0,0,0,.35); pointer-events: none; white-space: pre-wrap; }
 .asmTip .tipHead { font-weight: 700; margin-bottom: 2px; }
+/* the bench tile's tip (2026-12-02): in the frame under the view, which is short — wide, so it reads in few lines */
+.asmBench .asmTip { max-width: 640px; }
 .asmTip .tipOk { color: #7fd39a; } .asmTip .tipGap { color: #f0a58a; } .asmTip .tipNa { color: #98a2b3; } .asmTip .tipInfo { color: #d7dde6; }
 .asmMark.caution { background: #d9a400; right: 9px; }
 .asmMark.notWritten { top: auto; bottom: -7px; right: -7px; width: auto; padding: 0 5px; border-radius: 7px; background: #6c7688; font: 700 8.5px/14px ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; letter-spacing: 0.02em; }   /* the SAVED model refused the card (2026-09-15): drawn, not in the IDF */
