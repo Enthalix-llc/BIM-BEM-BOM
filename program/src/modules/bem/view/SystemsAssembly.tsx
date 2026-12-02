@@ -19,6 +19,9 @@ import { isNarrow } from "../core/assembly.js";
 import { QA_RULES, type SystemQaRow } from "../core/systemQa.js";
 import { registerDropTarget, registerFit, type DragPayload } from "./assemblyDrag.js";
 import type { Catalogue } from "../core/epCatalogue.js";
+import { cardTitle, cardExplain, shortOf } from "../core/cardNames.js";
+import { CATALOGUE } from "../core/epCatalogue.js";
+import { EQUIPMENT_FIELD, recordWords, type EquipmentRecord } from "../core/equipmentRecord.js";
 
 /** the group's colour — the bar on the node, the tile in the bench */
 export const GROUP_COLOR: Record<string, string> = { "ZONE EQUIPMENT": "#3b6fd6", "AIR LOOP": "#3fa86b", COILS: "#2f9e9e", "PLANT LOOP": "#d6553b", RESOURCE: "#8a6d3b", CONTROLS: "#7a7f8c" };
@@ -28,6 +31,14 @@ const MEDIUM_WORD: Record<string, string> = { wtr: "water", air: "air", oa: "out
  *  third hue whatever else is on the sheet; a number freed by a removal is reused, with its hue) */
 export const ZONE_COLORS = ["#d6553b", "#2f6fd6", "#2e9e5e", "#b8860b", "#8e44ad", "#16a085", "#e67e22", "#c2185b", "#1f7fa8", "#6d4c41", "#5b8c00", "#7b1fa2"];
 export const zoneColor = (id: string): string => { const n = Number(/(\d+)$/.exec(id)?.[1] ?? 1); return ZONE_COLORS[(Math.max(1, n) - 1) % ZONE_COLORS.length]!; };
+/** A CARD'S COLOUR (user, 2026-12-02: "The Component cards placed into the Assembly - Mechanical view should maintain the left edge color that
+ *  matches the component categories (blue for zone equipment, brown for resources, etc)"): a Zone its own hue; a catalogue card its SHELF's,
+ *  the bench tile's colour (it had read every catalogue card as zone equipment's blue); a template kind its group's */
+export const cardColor = (n: AsmNode, cat?: Catalogue | null): string => {
+  if (n.kind === "zone") return zoneColor(n.id);
+  if (n.kind === "component") { const shelf = cat?.of(n.cls ?? "")?.shelf ?? CATALOGUE.find((x) => x.cls === n.cls)?.shelf ?? ""; return GROUP_COLOR[shelf] ?? "#d4a017"; }
+  return GROUP_COLOR[GROUP_OF[n.kind]] ?? "#d4a017";
+};
 /** the arrow on the sheet is the flow's direction: on the left, ‹ leaves and › enters; on the right, › leaves and ‹ enters */
 const glyphOf = (q: Port): string => (q.side === "top" ? (q.dir === "out" ? "▴" : "▾") : q.side === "left" ? (q.dir === "out" ? "‹" : "›") : (q.dir === "out" ? "›" : "‹"));
 const glyphLabel = (q: Port): string => (q.side === "left" ? `${glyphOf(q)} ${q.label}` : `${q.label} ${glyphOf(q)}`);
@@ -46,11 +57,13 @@ interface PortCtx { arm: Arm | null; takes: (n: AsmNode, q: Port) => boolean; on
   tip: (e: React.MouseEvent | null, head?: string, lines?: TipLine[]) => void }
 const PortContext = createContext<PortCtx>({ arm: null, takes: () => false, onMenu: () => undefined, onPick: () => undefined, ports: (n) => PORTS[n.kind], narrow: () => false, tip: () => undefined });
 
-interface AsmData extends Record<string, unknown> { node: AsmNode; label: string; sub: string; refused: string[]; cautions: string[]; notWritten: string[]; qa: SystemQaRow[]; zones: string[]; rooms: string[]; onRoomOut: (id: string, room: string) => void; onToggle: (id: string) => void; onThermostat: (id: string) => void;
+interface AsmData extends Record<string, unknown> { node: AsmNode; label: string; sub: string;
+  /** THE CARD'S HOVER TIP (user, 2026-12-02: "Pushing over a component card should show a tooltip explaining the component") */
+  explain: { head: string; lines: string[] }; color: string; refused: string[]; cautions: string[]; notWritten: string[]; qa: SystemQaRow[]; zones: string[]; rooms: string[]; onRoomOut: (id: string, room: string) => void; onToggle: (id: string) => void; onThermostat: (id: string) => void;
   /** a LOAD CENTER's zones (ELECTRICAL, 2026-10-23), null on every other card; a right-click on one takes it off */
   held: string[] | null; onZoneOut: (id: string, zone: string) => void }
 /** a line of a hover tip: the QA's own colours — ok, gap, n/a */
-interface TipLine { kind: "ok" | "gap" | "na"; text: string }
+interface TipLine { kind: "ok" | "gap" | "na" | "info"; text: string }
 type AsmFlowNode = Node<AsmData, "asm">;
 interface EdgeData extends Record<string, unknown> { points?: XY[]; onPoints: (id: string, pts: XY[]) => void; onMenu: (id: string, x: number, y: number) => void }
 type AsmFlowEdge = Edge<EdgeData, "ortho">;
@@ -62,9 +75,14 @@ function AsmNodeView(p: NodeProps<AsmFlowNode>): React.ReactElement {
   const ports = ctx.ports(n);
   const narrow = ctx.narrow(n);
   const { w, h } = nodeSize(n, ports, narrow);
-  const bar = n.kind === "zone" ? zoneColor(n.id) : GROUP_COLOR[GROUP_OF[n.kind]];
+  const bar = d.color;
+  // the card's own tip on hover; a mark's tip over it while the pointer is on the mark, the card's again when it leaves the mark
+  // a Zone card is the sheet's own (its rooms, its T): no component to explain, so no card tip — its marks' tips as before
+  const cardTip = (e: React.MouseEvent): void => { if (n.kind === "zone") ctx.tip(null); else ctx.tip(e, d.explain.head, d.explain.lines.map((t) => ({ kind: "info" as const, text: t }))); };
+  const markLeave = (e: React.MouseEvent): void => cardTip(e);
   return (
-    <div className={`asmNode${p.selected ? " sel" : ""}${d.refused.length ? " refused" : ""}${loop ? " loop" : ""}${n.kind === "zone" ? " zoneBox" : ""}${narrow ? " narrow" : ""}`} style={n.kind === "zone" ? { width: w, minHeight: h, borderColor: bar, borderLeftColor: bar } : { width: w, minHeight: h, borderLeftColor: bar }} title={d.refused.join("\n") || d.sub}>
+    <div className={`asmNode${p.selected ? " sel" : ""}${d.refused.length ? " refused" : ""}${loop ? " loop" : ""}${n.kind === "zone" ? " zoneBox" : ""}${narrow ? " narrow" : ""}`} style={n.kind === "zone" ? { width: w, minHeight: h, borderColor: bar, borderLeftColor: bar } : { width: w, minHeight: h, borderLeftColor: bar }}
+      onMouseEnter={cardTip} onMouseLeave={() => ctx.tip(null)}>
       {/* a zone card SAYS it is one (user, 2026-10-16: "doesn't state what those cards represent") */}
       {n.kind === "zone" && <div className="asmKindTag" style={{ color: bar }} title="a thermal ZONE: its rooms run as one air volume on one thermostat; what joins its Loc (top) serves it">ZONE</div>}
       <div className="asmTitle">{d.label}</div>
@@ -98,15 +116,15 @@ function AsmNodeView(p: NodeProps<AsmFlowNode>): React.ReactElement {
       )}
       {d.zones.length > 0 && n.kind !== "zone" && <div className="asmZones" title={d.zones.join(", ")}>serves {d.zones.length === 1 ? d.zones[0] : `${d.zones.slice(0, 2).join(", ")}${d.zones.length > 2 ? ` +${d.zones.length - 2}` : ""}`}</div>}
       {!!n.attached?.length && <div className="asmPills">{n.attached.map((a) => <span key={a} className="asmPill" title={ATTACH_LABEL[a]}>{ATTACH_LABEL[a]}</span>)}</div>}
-      {d.refused.length > 0 && <span className="asmMark nodrag nopan" onMouseEnter={(e) => ctx.tip(e, "refused — nothing is written for this card until it is fixed", d.refused.map((t) => ({ kind: "gap" as const, text: t })))} onMouseLeave={() => ctx.tip(null)}>!</span>}
-      {d.cautions.length > 0 && <span className="asmMark caution nodrag nopan" onMouseEnter={(e) => ctx.tip(e, "a caution — legal input the engine runs; read it", d.cautions.map((t) => ({ kind: "na" as const, text: t })))} onMouseLeave={() => ctx.tip(null)}>!</span>}
+      {d.refused.length > 0 && <span className="asmMark nodrag nopan" onMouseEnter={(e) => ctx.tip(e, "refused — nothing is written for this card until it is fixed", d.refused.map((t) => ({ kind: "gap" as const, text: t })))} onMouseLeave={markLeave}>!</span>}
+      {d.cautions.length > 0 && <span className="asmMark caution nodrag nopan" onMouseEnter={(e) => ctx.tip(e, "a caution — legal input the engine runs; read it", d.cautions.map((t) => ({ kind: "na" as const, text: t })))} onMouseLeave={markLeave}>!</span>}
       {/* THE "NOT WRITTEN" MARK (2026-09-15): the SAVED model refused this card — drawn on the sheet, absent from the IDF; the reasons on hover, the fix on the sheet, then Save */}
-      {d.notWritten.length > 0 && <span className="asmMark notWritten nodrag nopan" onMouseEnter={(e) => ctx.tip(e, "not written — the saved model refused this card: nothing of it is in the IDF. Fix it on the sheet, then Save", d.notWritten.map((t) => ({ kind: "gap" as const, text: t })))} onMouseLeave={() => ctx.tip(null)}>not written</span>}
+      {d.notWritten.length > 0 && <span className="asmMark notWritten nodrag nopan" onMouseEnter={(e) => ctx.tip(e, "not written — the saved model refused this card: nothing of it is in the IDF. Fix it on the sheet, then Save", d.notWritten.map((t) => ({ kind: "gap" as const, text: t })))} onMouseLeave={markLeave}>not written</span>}
       {d.qa.length > 0 && (() => {
         // THE QA ON THE CARD (2026-09-13): the model's rows for this card, read back from bem.db — sound, or the gaps counted; the rules on hover
         const gaps = d.qa.reduce((t, r) => t + r.gaps, 0);
         const lines: TipLine[] = d.qa.flatMap((r) => r.checks.map((c) => ({ kind: (c.verdict === "ok" ? "ok" : c.verdict === "gap" ? "gap" : "na") as TipLine["kind"], text: `${c.verdict === "ok" ? "✓" : c.verdict === "gap" ? "✗" : "–"} ${c.rule} · ${QA_RULES[c.rule]}${c.text ? ` — ${c.text}` : ""}` })));
-        return <span className={`asmQa nodrag nopan ${gaps ? "gap" : "ok"}`} onMouseEnter={(e) => ctx.tip(e, `system QA · ${d.qa.map((r) => `${r.subject} [${r.kind}]`).join(", ")}: ${gaps ? `${gaps} gap${gaps === 1 ? "" : "s"}` : "sound on all eight rules"}`, lines)} onMouseLeave={() => ctx.tip(null)}>{gaps ? `✗ ${gaps}` : "✓"}</span>;
+        return <span className={`asmQa nodrag nopan ${gaps ? "gap" : "ok"}`} onMouseEnter={(e) => ctx.tip(e, `system QA · ${d.qa.map((r) => `${r.subject} [${r.kind}]`).join(", ")}: ${gaps ? `${gaps} gap${gaps === 1 ? "" : "s"}` : "sound on all eight rules"}`, lines)} onMouseLeave={markLeave}>{gaps ? `✗ ${gaps}` : "✓"}</span>;
       })()}
       {ports.map((q) => {
         const top = q.side === "top";
@@ -207,6 +225,8 @@ export interface AssemblyProps {
   onZoneOut?: (id: string, zone: string) => void;
   /** the component catalogue: a card that IS an EnergyPlus class takes its connectors from it */
   catalogue?: Catalogue | null;
+  /** the project's equipment records: a card naming its installed unit says which in its hover tip */
+  equipment?: EquipmentRecord[];
   /** the system QA's rows per card (2026-09-13), read back from bem.db through qaRowsByNode */
   qa?: Map<string, SystemQaRow[]>;
   /** THE "NOT WRITTEN" MARK (2026-09-15): what the SAVED model refused, per card (refusedByNode over bem.db's systems rows) */
@@ -223,11 +243,9 @@ const portFor = (n: AsmNode, cat: Catalogue | null | undefined, id: string | und
 function Canvas(p: AssemblyProps): React.ReactElement {
   const rf = useReactFlow();
   const wrap = useRef<HTMLDivElement>(null);
-  const label = (n: AsmNode): string => {
-    if (n.kind !== "component") return n.label ?? NODE_LABEL[n.kind];
-    const e = p.catalogue?.of(n.cls ?? ""), base = e?.narrow ?? n.label ?? e?.label ?? n.cls ?? "Component";
-    return e?.tag && !base.includes(e.tag) ? `${base} · ${e.tag}` : base;
-  };
+  // THE CARD'S TITLE (user, 2026-12-02): the user's own name, else the component's short name — the bench tile's and the column's (cardNames.ts)
+  const label = (n: AsmNode): string => (n.kind === "zone" ? n.label ?? NODE_LABEL[n.kind] : cardTitle(n, p.catalogue));
+  const recordOf = (n: AsmNode): string | null => { const k = n.fields?.[EQUIPMENT_FIELD]; const r = typeof k === "string" && k ? (p.equipment ?? []).find((x) => x.key === k) : undefined; return r ? recordWords(r) : typeof k === "string" && k ? `${k} (not in the project's library)` : null; };
   const sub = (n: AsmNode): string => classOf(n);
   // WHAT A CARD SERVES (2026-10-16): the ZONES tab's assignment AND every Zone card joined to it by Loc — the line drawn is a serving
   // too ("Ideal loads" serving two Zone cards read "serves —")
@@ -262,8 +280,8 @@ function Canvas(p: AssemblyProps): React.ReactElement {
   const onZoneOut = useCallback((id: string, zone: string) => { pRef.current.onZoneOut?.(id, zone); }, []);
   const toFlow = useCallback((a: Assembly, selected: string | null): AsmFlowNode[] => a.nodes.map((n) => ({
     id: n.id, type: "asm" as const, position: { x: n.x, y: n.y }, selected: n.id === selected,
-    data: { node: n, label: label(n), sub: sub(n), refused: refusedOf.get(n.id) ?? [], cautions: cautionsOf.get(n.id) ?? [], notWritten: p.notWritten?.get(n.id) ?? [], qa: p.qa?.get(n.id) ?? [], zones: servedBy(n.id), rooms: n.rooms ?? [], onRoomOut, onToggle, onThermostat, held: p.heldOf?.(n) ?? null, onZoneOut },
-  })), [refusedOf, cautionsOf, p.qa, p.notWritten, p.assign, onRoomOut, onToggle, onThermostat, onZoneOut]);   // eslint-disable-line react-hooks/exhaustive-deps
+    data: { node: n, label: label(n), sub: sub(n), explain: cardExplain(n, p.catalogue, recordOf(n)), color: cardColor(n, p.catalogue), refused: refusedOf.get(n.id) ?? [], cautions: cautionsOf.get(n.id) ?? [], notWritten: p.notWritten?.get(n.id) ?? [], qa: p.qa?.get(n.id) ?? [], zones: servedBy(n.id), rooms: n.rooms ?? [], onRoomOut, onToggle, onThermostat, held: p.heldOf?.(n) ?? null, onZoneOut },
+  })), [refusedOf, cautionsOf, p.qa, p.notWritten, p.assign, p.equipment, onRoomOut, onToggle, onThermostat, onZoneOut]);   // eslint-disable-line react-hooks/exhaustive-deps
   const [nodes, setNodes] = useState<AsmFlowNode[]>(() => toFlow(p.asm, p.sel));
   const dragging = useRef(false);
   useEffect(() => { if (!dragging.current) setNodes(toFlow(p.asm, p.sel)); }, [p.asm, p.sel, toFlow]);
@@ -429,7 +447,7 @@ function Canvas(p: AssemblyProps): React.ReactElement {
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} isValidConnection={isValid}
         onConnectStart={onConnectStart} onConnectEnd={onConnectEnd}
-        onNodeDragStart={() => { dragging.current = true; }}
+        onNodeDragStart={() => { dragging.current = true; setTip(null); }}
         onNodeDragStop={(_e, n) => { dragging.current = false; p.onChange(moveNode(p.asm, n.id, n.position.x, n.position.y)); }}
         onPaneClick={() => { p.onSel(null); setArm(null); }}
         onEdgeContextMenu={(e, edge) => { e.preventDefault(); onEdgeMenu(edge.id, e.clientX, e.clientY); }}
@@ -471,7 +489,7 @@ function Canvas(p: AssemblyProps): React.ReactElement {
         const fits = subs.filter((x) => x.drops.length === 0), rest = subs.filter((x) => x.drops.length > 0);
         const row = (x: Substitute): React.ReactElement => (
           <button key={`${x.node}:${x.cls ?? ""}`} onClick={() => swap(n, x)} title={`${x.cls ?? NODE_CLASS[x.node]} — ${x.sub}${x.drops.length ? `\ndrops ${x.drops.length} line${x.drops.length === 1 ? "" : "s"}: ${x.drops.map((d) => d.port).join(", ")}` : nLines ? `\nkeeps all ${nLines} line${nLines === 1 ? "" : "s"}` : ""}`}>
-            {x.label} <span className="ctxDim">· {x.group.toLowerCase()}{x.tier === "component" ? "" : x.tier === "kind" ? " · template" : ` · ${x.tier}`}{x.drops.length ? ` · drops ${x.drops.length}` : ""}</span>
+            {shortOf({ kind: x.node, cls: x.cls }, p.catalogue)}{shortOf({ kind: x.node, cls: x.cls }, p.catalogue) !== x.label ? <span className="ctxDim"> — {x.label}</span> : null} <span className="ctxDim">· {x.group.toLowerCase()}{x.tier === "component" ? "" : x.tier === "kind" ? " · template" : ` · ${x.tier}`}{x.drops.length ? ` · drops ${x.drops.length}` : ""}</span>
           </button>
         );
         let lastGroup = "";
@@ -496,7 +514,7 @@ function Canvas(p: AssemblyProps): React.ReactElement {
       {tip && (
         <div className="asmTip" ref={tipEl} style={{ left: tip.x, top: tip.y }}>
           <div className="tipHead">{tip.head}</div>
-          {tip.lines.map((l, i) => <div key={i} className={l.kind === "ok" ? "tipOk" : l.kind === "gap" ? "tipGap" : "tipNa"}>{l.text}</div>)}
+          {tip.lines.map((l, i) => <div key={i} className={l.kind === "ok" ? "tipOk" : l.kind === "gap" ? "tipGap" : l.kind === "info" ? "tipInfo" : "tipNa"}>{l.text}</div>)}
         </div>
       )}
       {!!p.migration?.length && (

@@ -139,6 +139,8 @@ export interface AsmEdge { id: string; from: string; to: string;
 export interface Assembly { nodes: AsmNode[]; edges: AsmEdge[]; view?: { x: number; y: number } }
 
 export interface PaletteItem { id: string; group: PaletteGroup; label: string; sub: string; node?: NodeKind; attach?: AttachKind; cls?: string;
+  /** the tile's SHORT name (2026-12-02, cardNames.ts); the long `label` still goes onto the card dropped, read there as the default */
+  short?: string;
   /** a CATALOGUE card carries the EnergyPlus class it places and how its border reads */
   tier?: "ideal" | "template" | "component" }
 /** the components, by the bottom pane's vertical headers */
@@ -825,6 +827,10 @@ export function compileAssembly(asm: Assembly, zoneNames: string[], assign: Zone
       if (wired.controlZone && !zones.includes(wired.controlZone)) refusals.push({ node: p.id, text: `${label(p)}'s control zone "${wired.controlZone}" is not a zone it serves` });
       // the coil MODEL (2026-09-14): the parent's three; ParameterEstimation is rated by parameters no dataset states — the generator refuses it by name
       if (/ParameterEstimation$/.test(wired.cooling.cls) || /ParameterEstimation$/.test(wired.heating.cls)) refusals.push({ node: p.id, text: `${label(p)}'s coil model ParameterEstimation is rated by the unit's own physical parameters that no dataset here states — pick EquationFit or VariableSpeedEquationFit` });
+      // THE INSTALLED UNIT'S COILS (2026-12-02): a named record is fitted as a VARIABLE-SPEED set; a single-speed coil class would take the
+      // dataset's curves and leave the record's speeds out while its airflows and blower stood — refused by name, never half-honoured
+      if (typeof f[EQUIPMENT_FIELD] === "string" && f[EQUIPMENT_FIELD] && [wired.cooling.cls, wired.heating.cls].some((c) => /WaterToAirHeatPump/.test(c) && !/VariableSpeedEquationFit$/.test(c)))
+        refusals.push({ node: p.id, text: `${name(p)} names the installed unit ${String(f[EQUIPMENT_FIELD])}, fitted as a variable-speed coil set — its coils are ${[wired.heating.cls, wired.cooling.cls].filter((c) => !/VariableSpeedEquationFit$/.test(c)).join(" and ")}, which would leave the record's speeds out; set the card from the installed unit (the column), or pick the variable-speed coils` });
       // CoolReheat dehumidification (2026-09-14): a humidistat in the control zone, the supplemental coil reheating — said on the card
       if (f.dehumidification_control_type === "CoolReheat") {
         if (f[SUPPLEMENTAL_FIELD] === "none") refusals.push({ node: p.id, text: `${label(p)}: CoolReheat dehumidification reheats with the supplemental coil — switch the supplemental heater on, or set dehumidification to None` });

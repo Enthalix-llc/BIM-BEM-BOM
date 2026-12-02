@@ -35,6 +35,10 @@ export interface CatEntry {
   /** the bench's own shelf for it — the engine's group name is long, this is the rail */
   shelf: string;
   label: string; sub: string;
+  /** THE SHORT NAME (user, 2026-12-02: "the component names should be abbreviated to give clarity (WSHP for water source to air heat
+   *  pump … ERV for Energy Recovery Ventilator)"): what the bench tile, the card's title and the column's name read; `label` the long
+   *  name, in the card's hover tip with what it is */
+  short?: string;
   /** a word every card of the class carries after its own label (the hot-water use's METHOD, 2026-10-07: "Per Dwelling") */
   tag?: string;
   ports: CatPort[];
@@ -148,60 +152,60 @@ export const tierOf = (cls: string): Tier =>
   cls === "HVACTemplate:Zone:IdealLoadsAirSystem" ? "ideal" : cls.startsWith("HVACTemplate:") ? "template" : "component";
 
 /** THE CURATED SET (the user's ruling, 2026-09-11): the general reader above, this much of it on the bench now. */
-export interface CatSpec { cls: string; shelf: string; label: string; sub: string;
+export interface CatSpec { cls: string; shelf: string; short: string; label: string; sub: string;
   /** a PASS-THROUGH card drawn at half width (user, 2026-09-13: the pump): its inlet on the left, its outlet on the right, and this short word as its name */
   narrow?: string;
   /** a class read for the cards already drawn but no longer offered — the reason, in words */
   retired?: string }
 export const CATALOGUE: CatSpec[] = [
   // ZONE EQUIPMENT — what sits in a room
-  { cls: "HVACTemplate:Zone:IdealLoadsAirSystem", shelf: "ZONE EQUIPMENT", label: "Ideal loads", sub: "the code default: a perfect system, district meters — what every zone falls back to" },
-  { cls: "HVACTemplate:Zone:PTHP", shelf: "ZONE EQUIPMENT", label: "Packaged terminal heat pump", sub: "a mini-split, one object per zone" },
-  { cls: "HVACTemplate:Zone:PTAC", shelf: "ZONE EQUIPMENT", label: "Packaged terminal AC", sub: "a room AC with a heating coil" },
-  { cls: "HVACTemplate:Zone:BaseboardHeat", shelf: "ZONE EQUIPMENT", label: "Baseboard (template)", sub: "electric, or hot water on a loop" },
-  { cls: "HVACTemplate:Zone:WaterToAirHeatPump", shelf: "ZONE EQUIPMENT", label: "Water-to-air heat pump (template)", sub: "per zone, on a template mixed-water loop" },
-  { cls: "ZoneHVAC:UnitHeater", shelf: "ZONE EQUIPMENT", label: "Unit heater (electric)", sub: "a fan-forced heater: its Air out to the Zone's Air in and its Air in from the Zone's Air out (the zone's own nodes), or its Loc to the zone it is in" },
-  { cls: "ZoneHVAC:WaterToAirHeatPump", shelf: "ZONE EQUIPMENT", label: "Water-to-air heat pump (zone unit)", sub: "a console unit: its water side on a plant loop's demand" },
-  { cls: "ZoneHVAC:Baseboard:Convective:Electric", shelf: "ZONE EQUIPMENT", label: "Baseboard (electric)", sub: "convective electric baseboard, in the zone" },
-  { cls: "ZoneHVAC:Baseboard:Convective:Water", shelf: "ZONE EQUIPMENT", label: "Baseboard (hot water)", sub: "convective hydronic baseboard: its water side on a loop" },
-  { cls: "ZoneHVAC:IdealLoadsAirSystem", shelf: "ZONE EQUIPMENT", label: "Ideal loads (component)", sub: "the same perfect system, written in full rather than expanded" },
-  { cls: "ZoneHVAC:EnergyRecoveryVentilator", shelf: "ZONE EQUIPMENT", label: "Energy recovery ventilator (zone)", sub: "a standalone HRV/ERV in one zone: its own core and two fans, drawing that zone's stale air" },
-  { cls: "Fan:ZoneExhaust", shelf: "ZONE EQUIPMENT", label: "Exhaust fan (zone)", sub: "a bath or kitchen fan: it takes air from the zone straight out of the building" },
+  { cls: "HVACTemplate:Zone:IdealLoadsAirSystem", shelf: "ZONE EQUIPMENT", short: "Ideal loads", label: "Ideal loads", sub: "the code default: a perfect system, district meters — what every zone falls back to" },
+  { cls: "HVACTemplate:Zone:PTHP", shelf: "ZONE EQUIPMENT", short: "PTHP", label: "Packaged terminal heat pump", sub: "a mini-split, one object per zone" },
+  { cls: "HVACTemplate:Zone:PTAC", shelf: "ZONE EQUIPMENT", short: "PTAC", label: "Packaged terminal AC", sub: "a room AC with a heating coil" },
+  { cls: "HVACTemplate:Zone:BaseboardHeat", shelf: "ZONE EQUIPMENT", short: "BB", label: "Baseboard (template)", sub: "electric, or hot water on a loop" },
+  { cls: "HVACTemplate:Zone:WaterToAirHeatPump", shelf: "ZONE EQUIPMENT", short: "WSHP · template", label: "Water-to-air heat pump (template)", sub: "per zone, on a template mixed-water loop" },
+  { cls: "ZoneHVAC:UnitHeater", shelf: "ZONE EQUIPMENT", short: "EUH", label: "Unit heater (electric)", sub: "a fan-forced heater: its Air out to the Zone's Air in and its Air in from the Zone's Air out (the zone's own nodes), or its Loc to the zone it is in" },
+  { cls: "ZoneHVAC:WaterToAirHeatPump", shelf: "ZONE EQUIPMENT", short: "WSHP · console", label: "Water-to-air heat pump (zone unit)", sub: "a console unit: its water side on a plant loop's demand" },
+  { cls: "ZoneHVAC:Baseboard:Convective:Electric", shelf: "ZONE EQUIPMENT", short: "EBB", label: "Baseboard (electric)", sub: "convective electric baseboard, in the zone" },
+  { cls: "ZoneHVAC:Baseboard:Convective:Water", shelf: "ZONE EQUIPMENT", short: "HWBB", label: "Baseboard (hot water)", sub: "convective hydronic baseboard: its water side on a loop" },
+  { cls: "ZoneHVAC:IdealLoadsAirSystem", shelf: "ZONE EQUIPMENT", short: "Ideal loads · full", label: "Ideal loads (component)", sub: "the same perfect system, written in full rather than expanded" },
+  { cls: "ZoneHVAC:EnergyRecoveryVentilator", shelf: "ZONE EQUIPMENT", short: "ERV", label: "Energy recovery ventilator (zone)", sub: "a standalone HRV/ERV in one zone: its own core and two fans, drawing that zone's stale air" },
+  { cls: "Fan:ZoneExhaust", shelf: "ZONE EQUIPMENT", short: "EF", label: "Exhaust fan (zone)", sub: "a bath or kitchen fan: it takes air from the zone straight out of the building" },
   // AIR LOOP
-  { cls: "AirLoopHVAC:UnitarySystem", shelf: "AIR LOOP", label: "Unitary system", sub: "the modern parent: any coils, any control — Load, SetPoint or SingleZoneVAV" },
-  { cls: "AirLoopHVAC:UnitaryHeatPump:WaterToAir", shelf: "AIR LOOP", label: "Unitary heat pump, water-to-air", sub: "a ducted water-source heat pump, controlled by one zone's thermostat" },
+  { cls: "AirLoopHVAC:UnitarySystem", shelf: "AIR LOOP", short: "WSHP", label: "Unitary system", sub: "the modern parent: any coils, any control — Load, SetPoint or SingleZoneVAV" },
+  { cls: "AirLoopHVAC:UnitaryHeatPump:WaterToAir", shelf: "AIR LOOP", short: "WSHP · single zone", label: "Unitary heat pump, water-to-air", sub: "a ducted water-source heat pump, controlled by one zone's thermostat" },
   // THE AIR TERMINALS ARE RETIRED TILES (user, 2026-09-13): the Zone card's Air in IS the terminal — the damper's type and its two
   // fields are the Zone's settings — so a unit's Air out runs straight to the Zones it serves. The classes stay READABLE (their
   // connectors from the schema) so a card drawn before that day still shows its lines until it is folded; they are never on the bench
-  { cls: "AirTerminal:SingleDuct:VAV:NoReheat", shelf: "AIR LOOP", label: "VAV terminal, no reheat", sub: "a terminal card of an earlier sheet: fold it into its Zone", retired: "the Zone's Air in is the terminal now" },
-  { cls: "AirTerminal:SingleDuct:ConstantVolume:NoReheat", shelf: "AIR LOOP", label: "Constant-volume terminal", sub: "a terminal card of an earlier sheet: fold it into its Zone", retired: "the Zone's Air in is the terminal now" },
-  { cls: "AirTerminal:SingleDuct:VAV:HeatAndCool:NoReheat", shelf: "AIR LOOP", label: "VAV terminal, heats and cools", sub: "a terminal card of an earlier sheet: fold it into its Zone", retired: "the Zone's Air in is the terminal now" },
-  { cls: "Fan:OnOff", shelf: "AIR LOOP", label: "Fan (on/off)", sub: "cycles with its unit — the residential supply fan" },
-  { cls: "Fan:SystemModel", shelf: "AIR LOOP", label: "Fan (system model)", sub: "the general fan: constant, variable or multi-speed" },
-  { cls: "HeatExchanger:AirToAir:SensibleAndLatent", shelf: "AIR LOOP", label: "Heat recovery core (ERV/HRV)", sub: "a static core on a unit's outdoor air: run its Air out (the outdoor air it tempered) to the unit's OA in — its outdoor-air inlet and its exhaust side (the unit's relief) are generated" },
+  { cls: "AirTerminal:SingleDuct:VAV:NoReheat", shelf: "AIR LOOP", short: "VAV", label: "VAV terminal, no reheat", sub: "a terminal card of an earlier sheet: fold it into its Zone", retired: "the Zone's Air in is the terminal now" },
+  { cls: "AirTerminal:SingleDuct:ConstantVolume:NoReheat", shelf: "AIR LOOP", short: "CV", label: "Constant-volume terminal", sub: "a terminal card of an earlier sheet: fold it into its Zone", retired: "the Zone's Air in is the terminal now" },
+  { cls: "AirTerminal:SingleDuct:VAV:HeatAndCool:NoReheat", shelf: "AIR LOOP", short: "VAV · heat/cool", label: "VAV terminal, heats and cools", sub: "a terminal card of an earlier sheet: fold it into its Zone", retired: "the Zone's Air in is the terminal now" },
+  { cls: "Fan:OnOff", shelf: "AIR LOOP", short: "Fan", label: "Fan (on/off)", sub: "cycles with its unit — the residential supply fan" },
+  { cls: "Fan:SystemModel", shelf: "AIR LOOP", short: "Fan", label: "Fan (system model)", sub: "the general fan: constant, variable or multi-speed" },
+  { cls: "HeatExchanger:AirToAir:SensibleAndLatent", shelf: "AIR LOOP", short: "ERV", label: "Heat recovery core (ERV/HRV)", sub: "a static core on a unit's outdoor air: run its Air out (the outdoor air it tempered) to the unit's OA in — its outdoor-air inlet and its exhaust side (the unit's relief) are generated" },
   // COILS
-  { cls: "Coil:Cooling:WaterToAirHeatPump:EquationFit", shelf: "COILS", label: "Cooling coil, water-to-air", sub: "single speed, curves from the engine's own dataset" },
-  { cls: "Coil:Heating:WaterToAirHeatPump:EquationFit", shelf: "COILS", label: "Heating coil, water-to-air", sub: "single speed, curves from the engine's own dataset" },
-  { cls: "Coil:Cooling:WaterToAirHeatPump:VariableSpeedEquationFit", shelf: "COILS", label: "Cooling coil, water-to-air (variable speed)", sub: "a variable-speed ground-source coil, speed by speed" },
-  { cls: "Coil:Heating:WaterToAirHeatPump:VariableSpeedEquationFit", shelf: "COILS", label: "Heating coil, water-to-air (variable speed)", sub: "a variable-speed ground-source coil, speed by speed" },
-  { cls: "Coil:Heating:Electric", shelf: "COILS", label: "Electric heating coil", sub: "resistance heat: a supplemental coil, or a unit heater's own" },
-  { cls: "Coil:Heating:Fuel", shelf: "COILS", label: "Fuel heating coil", sub: "a gas or propane burner" },
+  { cls: "Coil:Cooling:WaterToAirHeatPump:EquationFit", shelf: "COILS", short: "CC", label: "Cooling coil, water-to-air", sub: "single speed, curves from the engine's own dataset" },
+  { cls: "Coil:Heating:WaterToAirHeatPump:EquationFit", shelf: "COILS", short: "HC", label: "Heating coil, water-to-air", sub: "single speed, curves from the engine's own dataset" },
+  { cls: "Coil:Cooling:WaterToAirHeatPump:VariableSpeedEquationFit", shelf: "COILS", short: "CC · VS", label: "Cooling coil, water-to-air (variable speed)", sub: "a variable-speed ground-source coil, speed by speed" },
+  { cls: "Coil:Heating:WaterToAirHeatPump:VariableSpeedEquationFit", shelf: "COILS", short: "HC · VS", label: "Heating coil, water-to-air (variable speed)", sub: "a variable-speed ground-source coil, speed by speed" },
+  { cls: "Coil:Heating:Electric", shelf: "COILS", short: "HC · electric", label: "Electric heating coil", sub: "resistance heat: a supplemental coil, or a unit heater's own" },
+  { cls: "Coil:Heating:Fuel", shelf: "COILS", short: "HC · fuel", label: "Fuel heating coil", sub: "a gas or propane burner" },
   // PLANT LOOP
-  { cls: "PlantLoop", shelf: "PLANT LOOP", label: "Plant loop", sub: "a hot- or chilled-water loop: producers on supply, consumers on demand" },
-  { cls: "CondenserLoop", shelf: "PLANT LOOP", label: "Condenser loop", sub: "the water loop a water-source heat pump stands on" },
-  { cls: "Pump:ConstantSpeed", shelf: "PLANT LOOP", label: "Pump (constant speed)", sub: "every fluid loop needs a pump on its supply side", narrow: "Pump" },
-  { cls: "Pump:VariableSpeed", shelf: "PLANT LOOP", label: "Pump (variable speed)", sub: "flow follows the load — the usual ground-loop pump", narrow: "Pump" },
-  { cls: "Boiler:HotWater", shelf: "PLANT LOOP", label: "Boiler", sub: "on a loop's supply side" },
-  { cls: "CoolingTower:SingleSpeed", shelf: "PLANT LOOP", label: "Cooling tower", sub: "on a condenser loop's supply side" },
+  { cls: "PlantLoop", shelf: "PLANT LOOP", short: "Plant loop", label: "Plant loop", sub: "a hot- or chilled-water loop: producers on supply, consumers on demand" },
+  { cls: "CondenserLoop", shelf: "PLANT LOOP", short: "Condenser loop", label: "Condenser loop", sub: "the water loop a water-source heat pump stands on" },
+  { cls: "Pump:ConstantSpeed", shelf: "PLANT LOOP", short: "Pump", label: "Pump (constant speed)", sub: "every fluid loop needs a pump on its supply side", narrow: "Pump" },
+  { cls: "Pump:VariableSpeed", shelf: "PLANT LOOP", short: "Pump", label: "Pump (variable speed)", sub: "flow follows the load — the usual ground-loop pump", narrow: "Pump" },
+  { cls: "Boiler:HotWater", shelf: "PLANT LOOP", short: "Boiler", label: "Boiler", sub: "on a loop's supply side" },
+  { cls: "CoolingTower:SingleSpeed", shelf: "PLANT LOOP", short: "CT", label: "Cooling tower", sub: "on a condenser loop's supply side" },
   // RESOURCE
-  { cls: "GroundHeatExchanger:System", shelf: "RESOURCE", label: "Ground heat exchanger", sub: "a vertical borefield: the engine computes its response from the array you state, or designs the field itself" },
+  { cls: "GroundHeatExchanger:System", shelf: "RESOURCE", short: "GHX", label: "Ground heat exchanger", sub: "a vertical borefield: the engine computes its response from the array you state, or designs the field itself" },
   // THE EXCHANGER'S TYPES (user, 2026-09-14: "a subset approach"): one card, its class the type — changed in place by the type select in its
   // inputs (the lines re-hung by medium, the numbers both kinds share kept); each on a condenser loop's supply side as the borefield is
-  { cls: "GroundHeatExchanger:Slinky", shelf: "RESOURCE", label: "Ground heat exchanger, slinky", sub: "coiled tubing in trenches: the engine computes the response itself" },
-  { cls: "GroundHeatExchanger:Pond", shelf: "RESOURCE", label: "Pond heat exchanger", sub: "a shallow pond with submerged tubing circuits" },
-  { cls: "GroundHeatExchanger:Surface", shelf: "RESOURCE", label: "Surface heat exchanger", sub: "a hydronic slab — pavement with embedded tubes, ground-coupled or exposed below" },
-  { cls: "GroundHeatExchanger:HorizontalTrench", shelf: "RESOURCE", label: "Ground heat exchanger, horizontal trench", sub: "straight pipes in trenches: a transient soil simulation" },
-  { cls: "HeatExchanger:FluidToFluid", shelf: "RESOURCE", label: "Fluid-to-fluid exchanger", sub: "couples the supply side of one loop to the demand side of another — drawn and refused until a second ring can hold its other side" },
+  { cls: "GroundHeatExchanger:Slinky", shelf: "RESOURCE", short: "GHX · slinky", label: "Ground heat exchanger, slinky", sub: "coiled tubing in trenches: the engine computes the response itself" },
+  { cls: "GroundHeatExchanger:Pond", shelf: "RESOURCE", short: "Pond HX", label: "Pond heat exchanger", sub: "a shallow pond with submerged tubing circuits" },
+  { cls: "GroundHeatExchanger:Surface", shelf: "RESOURCE", short: "Slab HX", label: "Surface heat exchanger", sub: "a hydronic slab — pavement with embedded tubes, ground-coupled or exposed below" },
+  { cls: "GroundHeatExchanger:HorizontalTrench", shelf: "RESOURCE", short: "GHX · trench", label: "Ground heat exchanger, horizontal trench", sub: "straight pipes in trenches: a transient soil simulation" },
+  { cls: "HeatExchanger:FluidToFluid", shelf: "RESOURCE", short: "HX", label: "Fluid-to-fluid exchanger", sub: "couples the supply side of one loop to the demand side of another — drawn and refused until a second ring can hold its other side" },
 ];
 export const SHELVES: string[] = ["ZONE EQUIPMENT", "AIR LOOP", "COILS", "PLANT LOOP", "RESOURCE"];
 
@@ -225,7 +229,7 @@ export function readCatalogue(schema: EpSchema): Catalogue {
     if (unread.length) unreadFields += unread.length;
     if (!ports.length && !unread.length) zoneAttached++; else if (ports.length) withPorts++;
     entries.set(spec.cls, {
-      cls: spec.cls, group: c.group, tier: tierOf(spec.cls), shelf: spec.shelf, label: spec.label, sub: spec.sub,
+      cls: spec.cls, group: c.group, tier: tierOf(spec.cls), shelf: spec.shelf, short: spec.short, label: spec.label, sub: spec.sub,
       ports, unread, zoneAttached: !ports.length && !unread.length, accepts: acceptsOf(c), ...(spec.narrow ? { narrow: spec.narrow } : {}), ...(spec.retired ? { retired: spec.retired } : {}),
     });
   }

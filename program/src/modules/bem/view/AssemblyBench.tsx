@@ -23,6 +23,7 @@ import { type PaletteGroup, type PaletteItem, PALETTE, PALETTE_GROUPS } from "..
 import { type Catalogue, type Tier } from "../core/epCatalogue.js";
 import { startPaletteDrag } from "./assemblyDrag.js";
 import { GROUP_COLOR } from "./SystemsAssembly.js";
+import { shortWords } from "../core/cardNames.js";
 
 const TIERS: Array<{ t: Tier; label: string; title: string }> = [
   { t: "template", label: "Template", title: "one object the engine expands into many — fast and complete, but nothing can be wired into it" },
@@ -43,7 +44,8 @@ export function AssemblyBench(p: { catalogue: Catalogue | null; shelves?: string
   // ideal loads rides with the templates, and is always its shelf's first item (the user's ruling)
   const tiers: Tier[] = p.shelves ? ["component"] : [...(template ? (["ideal", "template"] as Tier[]) : []), ...(custom ? (["component"] as Tier[]) : [])];
   const fromCat: PaletteItem[] = (p.catalogue ? p.catalogue.byShelf(group, tiers) : []).map((e) => ({
-    id: e.cls, group: e.shelf as PaletteGroup, label: e.label, sub: `${e.cls} — ${e.sub}`, node: "component" as const, cls: e.cls, tier: e.tier,
+    // THE SHORT NAME on the tile (user, 2026-12-02): the card dropped from it reads the same; the long name and what it is on hover
+    id: e.cls, group: e.shelf as PaletteGroup, label: e.label, ...(e.short ? { short: e.short } : {}), sub: `${e.short ? `${e.short}${shortWords(e.short) ? ` — ${shortWords(e.short)}` : ""}\n` : ""}${e.label}: ${e.sub}\n${e.cls}`, node: "component" as const, cls: e.cls, tier: e.tier,
   }));
   const order: Record<Tier, number> = { ideal: 0, template: 1, component: 2 };
   fromCat.sort((a, b) => (order[a.tier ?? "component"] - order[b.tier ?? "component"]) || a.label.localeCompare(b.label));
@@ -77,8 +79,8 @@ export function AssemblyBench(p: { catalogue: Catalogue | null; shelves?: string
         <div className="asmTiles">
           {items.map((it) => (
             <div key={it.id} className={`asmTile tier-${it.attach ? "attach" : it.node === "zone" ? "zone" : it.tier ?? "component"}`} style={{ borderColor: GROUP_COLOR[it.group] ?? "#d4a017" }}
-              onPointerDown={(e) => startPaletteDrag({ item: it }, it.label, e)} title={it.sub}>
-              <div className="asmTileLabel">{it.label}</div>
+              onPointerDown={(e) => startPaletteDrag({ item: it }, it.short ?? it.label, e)} title={it.sub}>
+              <div className="asmTileLabel">{it.short ?? it.label}</div>
             </div>
           ))}
           {!items.length && <div className="muted" style={{ padding: "8px 4px" }}>nothing on this shelf for the tiers shown — try the other button</div>}

@@ -772,7 +772,7 @@ input.src-dataset, select.src-dataset { color: var(--src-dataset); }
 /* ── 2026-09-13: the sheet's hover tips (native titles never showed inside the flow), the caution and QA marks, the narrow card, the fold entry */
 .asmTip { position: absolute; z-index: 30; max-width: 380px; padding: 6px 8px; background: #1f2530; color: #f2f4f7; font: 11px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; border-radius: 4px; box-shadow: 0 2px 10px rgba(0,0,0,.35); pointer-events: none; white-space: pre-wrap; }
 .asmTip .tipHead { font-weight: 700; margin-bottom: 2px; }
-.asmTip .tipOk { color: #7fd39a; } .asmTip .tipGap { color: #f0a58a; } .asmTip .tipNa { color: #98a2b3; }
+.asmTip .tipOk { color: #7fd39a; } .asmTip .tipGap { color: #f0a58a; } .asmTip .tipNa { color: #98a2b3; } .asmTip .tipInfo { color: #d7dde6; }
 .asmMark.caution { background: #d9a400; right: 9px; }
 .asmMark.notWritten { top: auto; bottom: -7px; right: -7px; width: auto; padding: 0 5px; border-radius: 7px; background: #6c7688; font: 700 8.5px/14px ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; letter-spacing: 0.02em; }   /* the SAVED model refused the card (2026-09-15): drawn, not in the IDF */
 .asmNode.refused .asmMark.caution { right: 25px; }

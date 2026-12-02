@@ -153,7 +153,7 @@ export function FieldTable(p: { cls: string; schema: EpSchema; values: SystemFie
     ) : f.kind === "number" ? (
       <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
         <NumInput className={srcClass(src)} value={typeof ruled === "number" ? eye(f).toEye(ruled) : null} onValue={(v) => set(f.key, v === null ? null : eye(f).fromEye(v))} disabled={isAuto} placeholder={isAuto || (g && /^autosize$/i.test(String(g.value))) ? "autosize" : g ? readEye(f, g.value) : fmtDefault(f)} min={f.min !== null ? (eye(f).converted ? eye(f).toEye(f.min) : f.min) : undefined} max={f.max !== null ? (eye(f).converted ? eye(f).toEye(f.max) : f.max) : undefined} title={f.note ?? f.key} />
-        {f.autosizable && <button className={`chip${isAuto ? " on" : ""}`} onClick={() => set(f.key, isAuto ? null : "autosize")} title="the engine sizes it at the design days">autosize</button>}
+        {f.autosizable && <button className={`chip${isAuto ? " on" : ""}`} onClick={() => set(f.key, isAuto ? null : "autosize")} title={g?.source === "record" ? "the engine sizes it at the design days — IN PLACE OF the installed unit's record (↺ puts the record back)" : "the engine sizes it at the design days"}>autosize</button>}
       </span>
     ) : (
       <input type="text" className={srcClass(src)} value={ruled !== null ? String(ruled) : ""} placeholder={g ? String(g.value) : fmtDefault(f)} onChange={(e) => set(f.key, e.target.value)} title={f.note ?? f.key} />

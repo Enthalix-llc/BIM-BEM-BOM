@@ -25,12 +25,12 @@ export const heaterKindOf = (cls: string | undefined): HeaterKind | null => cls 
 export const realClassOf = (cls: string): string => cls.split("#")[0]!;
 export const PLUMB_SHELVES = ["WATER HEATERS", "HOT-WATER USE", "DOMESTIC WATER"];
 const P = (key: string, dir: "in" | "out", label: string): CatPort => ({ key, medium: "hw", dir, label });
-const SPECS: Array<{ cls: string; shelf: string; label: string; sub: string; tag?: string; ports: CatPort[]; noLoc?: true }> = [
-  { cls: PLUMB_CLASS.well, shelf: "DOMESTIC WATER", label: "Well pump", noLoc: true, sub: "the house's whole water — cold and hot — lifted from the well: its electricity metered as exterior equipment (no room takes its heat), running as long as the day's water at its flow takes, on the SCHEDULES › domestic water shape", ports: [] },
-  { cls: PLUMB_CLASS.hpwh, shelf: "WATER HEATERS", label: "Heat pump water heater", sub: "a wrapped-condenser heat pump on a stratified tank with its backup element: it draws the room's air over its evaporator — the room's zone is cooled and dried by it — and the tank's skin losses go to the same zone (the engine's SingleFamilyHouse_HP_Slab.idf shape)", ports: [P("hw-out", "out", "HW")] },
-  { cls: PLUMB_CLASS.electric, shelf: "WATER HEATERS", label: "Electric water heater", sub: "a resistance-element storage tank (WaterHeater:Stratified, electricity — the heat pump's own tank without the heat pump): its skin losses go to the room's zone", ports: [P("hw-out", "out", "HW")] },
-  { cls: PLUMB_CLASS.gas, shelf: "WATER HEATERS", label: "Gas water heater", sub: "a gas- or propane-fired storage tank (WaterHeater:Stratified, the fuel picked in the column): its skin and flue losses go to the room's zone", ports: [P("hw-out", "out", "HW")] },
-  { cls: PLUMB_CLASS.use, shelf: "HOT-WATER USE", label: "Hot-water use", tag: "Per Dwelling", sub: "ONE DWELLING's hot water (the main house, or the ADU — an Auxiliary Dwelling Unit): the rooms it serves ticked in the column; the bedrooms among them (ticked on ZONES) set the code's reference daily use, drawn on the Building America hourly shape", ports: [P("hw-in", "in", "HW")] },
+const SPECS: Array<{ cls: string; shelf: string; short: string; label: string; sub: string; tag?: string; ports: CatPort[]; noLoc?: true }> = [
+  { cls: PLUMB_CLASS.well, shelf: "DOMESTIC WATER", short: "Well pump", label: "Well pump", noLoc: true, sub: "the house's whole water — cold and hot — lifted from the well: its electricity metered as exterior equipment (no room takes its heat), running as long as the day's water at its flow takes, on the SCHEDULES › domestic water shape", ports: [] },
+  { cls: PLUMB_CLASS.hpwh, shelf: "WATER HEATERS", short: "HPWH", label: "Heat pump water heater", sub: "a wrapped-condenser heat pump on a stratified tank with its backup element: it draws the room's air over its evaporator — the room's zone is cooled and dried by it — and the tank's skin losses go to the same zone (the engine's SingleFamilyHouse_HP_Slab.idf shape)", ports: [P("hw-out", "out", "HW")] },
+  { cls: PLUMB_CLASS.electric, shelf: "WATER HEATERS", short: "EWH", label: "Electric water heater", sub: "a resistance-element storage tank (WaterHeater:Stratified, electricity — the heat pump's own tank without the heat pump): its skin losses go to the room's zone", ports: [P("hw-out", "out", "HW")] },
+  { cls: PLUMB_CLASS.gas, shelf: "WATER HEATERS", short: "GWH", label: "Gas water heater", sub: "a gas- or propane-fired storage tank (WaterHeater:Stratified, the fuel picked in the column): its skin and flue losses go to the room's zone", ports: [P("hw-out", "out", "HW")] },
+  { cls: PLUMB_CLASS.use, shelf: "HOT-WATER USE", short: "HW use", label: "Hot-water use", tag: "Per Dwelling", sub: "ONE DWELLING's hot water (the main house, or the ADU — an Auxiliary Dwelling Unit): the rooms it serves ticked in the column; the bedrooms among them (ticked on ZONES) set the code's reference daily use, drawn on the Building America hourly shape", ports: [P("hw-in", "in", "HW")] },
 ];
 
 /** THE HOT-WATER USE METHOD (the user, 2026-10-07: "label the plumbing cards as to method (Per Dwelling and Per Fixture, and make them
@@ -48,7 +48,7 @@ export function readPlumbCatalogue(schema: EpSchema | null): Catalogue {
   for (const s of SPECS) {
     const c = schema?.classOf(realClassOf(s.cls)) ?? null;
     if (schema && !c) missing.push(realClassOf(s.cls));
-    entries.set(s.cls, { cls: s.cls, group: c?.group ?? "", tier: "component", shelf: s.shelf, label: s.label, sub: s.sub, ports: s.ports, unread: [], zoneAttached: false, accepts: {}, ...(s.tag ? { tag: s.tag } : {}), ...(s.noLoc ? { noLoc: true as const } : {}) });
+    entries.set(s.cls, { cls: s.cls, group: c?.group ?? "", tier: "component", shelf: s.shelf, short: s.short, label: s.label, sub: s.sub, ports: s.ports, unread: [], zoneAttached: false, accepts: {}, ...(s.tag ? { tag: s.tag } : {}), ...(s.noLoc ? { noLoc: true as const } : {}) });
   }
   return {
     entries, missing, census: `${entries.size} plumbing cards${missing.length ? ` · NOT IN THE SCHEMA ${missing.join(", ")}` : ""}`,

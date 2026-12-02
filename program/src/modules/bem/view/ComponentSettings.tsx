@@ -29,7 +29,10 @@ import type { WahpRecord } from "../core/equipmentRecord.js";
 import { HVAC_LABELS, capabilityOf } from "../core/bemSystems.js";
 import { OUT_OF_REACH } from "../core/bemIdf.js";
 import type { HvacRuling } from "../core/bemDb.js";
-import { GROUP_COLOR, zoneColor } from "./SystemsAssembly.js";
+import { cardColor } from "./SystemsAssembly.js";
+import { cardTitle, ownName } from "../core/cardNames.js";
+import { applyTemplate, templateGap, templateOf, gapCount, VS_COILS, type TemplateGap } from "../core/unitTemplate.js";
+import { CATALOGUE } from "../core/epCatalogue.js";
 import { FieldTable, RefButton, ScheduleSelect, type FieldGuide } from "./SystemOptions.js";
 import { srcClass, NumInput } from "./bemUi.js";
 import { qaRowsByNode } from "./SystemQaPanel.js";
@@ -86,7 +89,9 @@ export interface SettingsProps {
 /** THE INSTALLED UNIT (2026-11-30, the user: "We need to record the correct equipment models in IDF"): a card names its equipment record —
  *  the maker's published numbers the project holds — and the generator writes the unit from it in place of autosizing; none named, the
  *  engine's example and its sizing stand, as the census says */
-export function InstalledUnit({ cls, value, records, onValue, guide }: { cls: string; value: unknown; records: EquipmentRecord[] | undefined; onValue: (key: string | undefined) => void; guide?: boolean }): React.ReactElement | null {
+export function InstalledUnit({ cls, value, records, onValue, guide, gap, onTemplate, note }: { cls: string; value: unknown; records: EquipmentRecord[] | undefined; onValue: (key: string | undefined) => void; guide?: boolean;
+  /** THE TEMPLATE (2026-12-02, unitTemplate.ts): where the card differs from its installed unit, and the button that sets it from the unit */
+  gap?: TemplateGap | null; onTemplate?: () => void; note?: string | null }): React.ReactElement | null {
   const kinds = kindsForClass(cls);
   if (!kinds.length) return null;
   const fit = (records ?? []).filter((r) => kinds.includes(r.kind));
@@ -103,6 +108,11 @@ export function InstalledUnit({ cls, value, records, onValue, guide }: { cls: st
       </select>
       {!fit.length && <span className="muted"> · no record of this kind in library/equipment.json</span>}
       {missing && <div className="src-warn">the record "{cur}" is not in the project's library — the card is refused until it is, or another is picked</div>}
+      {rec && templateOf(rec) && (gapCount(gap ?? null) === 0
+        ? <div className="muted" title="the installed unit is the card's template: the rows it sets read greyed below — double-click one to override it">set by the installed unit: {templateOf(rec)!.words}</div>
+        : <div className="src-warn">the card differs from its installed unit: {[gap!.classTo ? `the card is ${cls}, the unit is written as ${gap!.classTo}` : "", gap!.overrides.length ? `your value${gap!.overrides.length > 1 ? "s" : ""} on ${gap!.overrides.map((o) => `${o.key.replace(/_/g, " ")} (${String(o.value)})`).join(", ")} override${gap!.overrides.length > 1 ? "" : "s"} the record` : ""].filter(Boolean).join(" · ")}
+            {onTemplate && <> <button className="chip" onClick={onTemplate} title={`${templateOf(rec)!.words}: the card changed in place (its ID, place and lines kept) and your values on the rows the unit sets removed — each named here after`}>Set from the installed unit</button></>}</div>)}
+      {note && <div className={srcClass("user")}>{note}</div>}
     </div>
   );
 }
@@ -110,7 +120,7 @@ export function InstalledUnit({ cls, value, records, onValue, guide }: { cls: st
 export function ComponentSettings(p: SettingsProps): React.ReactElement {
   const node = p.sel ? p.asm.nodes.find((n) => n.id === p.sel) ?? null : null;
   const edge = p.sel && !node ? p.asm.edges.find((e) => e.id === p.sel) ?? null : null;
-  if (node) return <NodeSettings node={node} p={p} />;
+  if (node) return <NodeSettings key={node.id} node={node} p={p} />;
   if (edge) {
     const name = (id: string): string => { const n = p.asm.nodes.find((x) => x.id === id); return n ? n.label ?? NODE_LABEL[n.kind] : id; };
     return <div className="sysSettings"><div className="sysOptHead"><b>connector</b> · {name(edge.from)} → {name(edge.to)} <button className="chip" onClick={() => { p.onChange({ ...p.asm, edges: p.asm.edges.filter((e) => e.id !== edge.id) }); p.onSel(null); }}>remove</button></div></div>;
@@ -453,6 +463,7 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
   const qaRows = qaRowsByNode(p.compiled, p.model).get(n.id) ?? [];
   const set = (f: (x: AsmNode) => AsmNode): void => p.onChange(patchNode(p.asm, n.id, f));
   const cls = classOf(n);
+  const [templateNote, setTemplateNote] = useState<string | null>(null);
   const skip = /^zone_name$|^template_thermostat_name$|^template_unitary_system_name$|^control_zone_or_thermostat_location_name$|^dedicated_outdoor_air_system_name$|^template_plant_loop_type$|^zone_or_zonelist|^schedule_name$|^design_flow_rate_calculation_method$|^flow_rate_per_floor_area$|^ventilation_type$|^design_flow_rate$|^control_type$/;
   const attachedKeys = new Set<string>();
   for (const a of n.attached ?? []) { const t = a.startsWith("coil-heat") ? ["heating_coil_type", "supplemental_heating_coil_type", "baseboard_heating_type"] : a.startsWith("coil-cool") ? ["cooling_coil_type"] : ["heat_recovery_type"]; for (const k of t) attachedKeys.add(k); }
@@ -488,7 +499,7 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
     if (rec?.kind === "water-to-air-heat-pump") { try { const fit = fitWahp(rec as WahpRecord); if (!fit.refused.length) supply = fit.supply; } catch { /* the card's refusal says why */ } }
     const pg = parentGivenOf({ ...own.wired, id: own.id }, supply);
     const given: Record<string, { value: FieldValue; source: string }> = {};
-    for (const [k, v] of Object.entries(pg.given)) given[k] = { value: v, source: pg.record.includes(k) ? "record" : v === "autosize" ? "code-default" : "dataset" };
+    for (const [k, v] of Object.entries(pg.given)) given[k] = { value: v, source: pg.record.includes(k) || (supply && k in VS_COILS && v === VS_COILS[k]) ? "record" : v === "autosize" ? "code-default" : "dataset" };
     const takes = kindsForClass(cls).length > 0 && (p.equipment ?? []).some((r) => kindsForClass(cls).includes(r.kind));
     const inert: Record<string, string> = own.wired.control === "SetPoint" ? { [FAN_MODE_FIELD]: "the engine does not read it under SetPoint control (its IDD note); the blower runs whenever the zones' vote has the unit on" } : {};
     return { guide: { record: supply && rec ? recordWords(rec) : null, takesRecord: takes, inert }, given };
@@ -503,14 +514,23 @@ function NodeSettings({ node: n, p }: { node: AsmNode; p: SettingsProps }): Reac
   return (
     <div className="sysSettings">
       <div className="sysOptHead">
-        <span className="asmDot" style={{ background: n.kind === "zone" ? zoneColor(n.id) : GROUP_COLOR[GROUP_OF[n.kind]] }} />
-        <input type="text" className="asmName" value={n.label ?? ""} placeholder={NODE_LABEL[n.kind]} onChange={(e) => set((x) => { const m = { ...x }; if (e.target.value) m.label = e.target.value; else delete m.label; return m; })} title="the component's name — the object's name in the IDF" />
+        <span className="asmDot" style={{ background: cardColor(n, p.catalogue) }} />
+        {/* THE NAME (user, 2026-12-02: "The component title in the view should match the component name"): the card's own title — blank reads the
+            component's short name (WSHP, ERV, GHX…), greyed; typed, the user's. Cleared, the card keeps the program's long name, so the rulings
+            named after a card with no ID keep their names */}
+        {n.kind === "zone"
+          ? <input type="text" className="asmName" value={n.label ?? ""} placeholder={NODE_LABEL[n.kind]} onChange={(e) => set((x) => { const m = { ...x }; if (e.target.value) m.label = e.target.value; else delete m.label; return m; })} title="the component's name — the object's name in the IDF" />
+          : <input type="text" className="asmName" value={ownName(n, p.catalogue) ?? ""} placeholder={cardTitle(n, p.catalogue)} onChange={(e) => set((x) => { const m = { ...x }; const v = e.target.value; const long = x.kind === "component" ? (p.catalogue?.of(x.cls ?? "")?.label ?? CATALOGUE.find((c) => c.cls === x.cls)?.label) : undefined; if (v) m.label = v; else if (long) m.label = long; else delete m.label; return m; })}
+              title={`the card's name, as the sheet shows it — blank, its short name "${cardTitle({ ...n, label: undefined }, p.catalogue)}"; when the card has no ID it names the IDF object`} />}
         <span className="muted asmIdLabel">ID :</span>
         <input type="text" className="asmName asmIdentInput" value={n.ident ?? ""} placeholder="e.g. HP-1" onChange={(e) => set((x) => { const m = { ...x }; if (e.target.value) m.ident = e.target.value; else delete m.ident; return m; })} title="the component's ID (2026-09-10): shown under its name on the sheet; when given it names the IDF object" />
         <span className="muted" title="the EnergyPlus class this card is; right-click the card on the sheet to change it or remove it"> · {cls}</span>
         <RefButton cls={cls} ioRef={p.ioRef} />
       </div>
-      <InstalledUnit cls={cls} value={n.fields?.[EQUIPMENT_FIELD]} records={p.equipment} onValue={(k) => setField(EQUIPMENT_FIELD, k)} guide={!!fieldGuide} />
+      <InstalledUnit cls={cls} value={n.fields?.[EQUIPMENT_FIELD]} records={p.equipment} guide={!!fieldGuide} gap={rec ? templateGap(n, rec) : null} note={templateNote}
+        // naming the installed unit SETS the card from it (its template); none named, the record is taken off and the card is left as it is
+        onValue={(k) => { const r = k ? (p.equipment ?? []).find((x) => x.key === k) : undefined; if (r && templateOf(r)) { const t = applyTemplate(p.asm, n.id, r, p.catalogue ?? null); p.onChange(t.asm); setTemplateNote(t.words.join(" · ")); } else { setField(EQUIPMENT_FIELD, k); setTemplateNote(null); } }}
+        onTemplate={rec ? () => { const t = applyTemplate(p.asm, n.id, rec, p.catalogue ?? null); p.onChange(t.asm); setTemplateNote(t.words.join(" · ")); } : undefined} />
       {n.from && <div className={srcClass("file")} title={`${n.from.file} #${n.from.fileExpressId}`}>from the file: {n.from.name}{n.from.system ? ` · on ${n.from.system}` : ""}</div>}
       {refused.length > 0 && <div className="src-warn">refused: {refused.join(" · ")}</div>}
       {cautions.filter((t) => /switched off on this Zone card/.test(t)).map((t) => <div key={t} className="src-warn">⚠ {t}</div>)}
