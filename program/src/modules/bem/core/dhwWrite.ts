@@ -37,6 +37,9 @@ export const skinFromStandby = (lossW: number, deltaK: number, volumeM3: number,
 export function wetBulbStull(tC: number, rhPct: number): number {
   return tC * Math.atan(0.151977 * Math.sqrt(rhPct + 8.313659)) + Math.atan(tC + rhPct) - Math.atan(rhPct - 1.676331) + 0.00391838 * rhPct ** 1.5 * Math.atan(0.023101 * rhPct) - 4.686035;
 }
+/** the engine's own evaporator air per watt of rated water heating when autocalculated (WaterThermalTanks.cc; the IDD's note on the coil's
+ *  Rated Evaporator Air Flow Rate: 5.035E-5 m3/s/W, 31.25 cfm/MBH) — said in a record's note, never written */
+export const HPWH_AIR_PER_W = 0.00005035;
 export const DHW_EXAMPLE = {
   tankHeightM: 1.594, heater1HeightM: 1.129, heater2HeightM: 0.266, deadbandC: 2, skinLossWm2K: 4.536492, parasiticW: 8.3,
   hpwh: { ratedCapacityW: 1500, ratedCop: 3.0, shr: 0.981, evapDbC: 19.7, evapWbC: 13.5, condWaterC: 48.89, evapFlowM3s: 0.189, minInletC: 10, maxInletC: 48.89,
@@ -130,7 +133,7 @@ export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: Resolve
     if (rec?.kind === "heat-pump-water-heater") {
       Object.assign(fromRec, { tank_volume: Number((rec.gal * 0.003785411784).toFixed(6)), ...(rec.elementW ? { heater_1_capacity: rec.elementW } : {}),
         ...(rec.heatOutputW ? { rated_heating_capacity: rec.heatOutputW, rated_cop: Number((rec.heatOutputW / rec.compressorW).toFixed(4)) } : {}) });
-      recordNotes.push(`${h.name}: ${rec.make} ${rec.model} — ${rec.gal} gal, ${rec.compressorW} W compressor and fan at ${rec.ratedAirF} °F air / ${rec.ratedWaterF} °F water${rec.heatOutputW ? `, ${rec.heatOutputW} W out (${rec.heatOutputPoint ?? "its stated point"}) — COP ${(rec.heatOutputW / rec.compressorW).toFixed(2)} across the two stated points` : ""}${rec.elementW ? `, a ${rec.elementW} W element` : ""}`);
+      recordNotes.push(`${h.name}: ${rec.make} ${rec.model} — ${rec.gal} gal, ${rec.compressorW} W compressor and fan at ${rec.ratedAirF} °F air / ${rec.ratedWaterF} °F water${rec.heatOutputW ? `, ${rec.heatOutputW} W out (${rec.heatOutputPoint ?? "its stated point"}) — COP ${(rec.heatOutputW / rec.compressorW).toFixed(2)} across the two stated points` : ""}${rec.elementW ? `, a ${rec.elementW} W element` : ""}${rec.airCfm ? ` — its fan's ${rec.airCfm} cfm is the coil's rated air; the air it moves running is the engine's own (${rec.heatOutputW ? `${Math.round(HPWH_AIR_PER_W * rec.heatOutputW / 0.00047194745)} cfm at ${rec.heatOutputW} W` : "5.035E-5 m³/s per W of its output"}), the fan cycled with the heat pump` : ""}`);
     } else if (rec?.kind === "electric-water-heater") {
       Object.assign(fromRec, { tank_volume: Number((rec.gal * 0.003785411784).toFixed(6)), heater_1_capacity: rec.elementW });
       recordNotes.push(`${h.name}: ${rec.make} ${rec.model} — ${rec.gal} gal, a ${rec.elementW} W element`);
@@ -181,12 +184,15 @@ export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: Resolve
         rated_evaporator_inlet_air_dry_bulb_temperature: hpRec ? Number(((hpRec.ratedAirF - 32) / 1.8).toFixed(3)) : DHW_EXAMPLE.hpwh.evapDbC,
         rated_evaporator_inlet_air_wet_bulb_temperature: hpRec ? Number(wetBulbStull((hpRec.ratedAirF - 32) / 1.8, (hpRec.ratedRh ?? 0.5) * 100).toFixed(3)) : DHW_EXAMPLE.hpwh.evapWbC,
         rated_condenser_water_temperature: hpRec ? Number(((hpRec.ratedWaterF - 32) / 1.8).toFixed(3)) : DHW_EXAMPLE.hpwh.condWaterC,
+        // THE EVAPORATOR'S AIR (the user, 2026-11-30: "use the energyplus approach"), as the engine's own example writes it: the COIL's
+        // rated evaporator air is the rating point's (the maker's airflow — at 59 °F / 70 % RH the engine's 5.035E-5 m3/s per W would leave the
+        // air below its dew point at the stated SHR, a Severe, measured 2026-12-04); the HEAT PUMP's operating air is autocalculated below
         rated_evaporator_air_flow_rate: hpRec?.airCfm ? Number((hpRec.airCfm * 0.00047194745).toFixed(6)) : DHW_EXAMPLE.hpwh.evapFlowM3s, evaporator_fan_power_included_in_rated_cop: "Yes",
         evaporator_air_inlet_node_name: nIn, evaporator_air_outlet_node_name: nFan, maximum_ambient_temperature_for_crankcase_heater_operation: 10,
         evaporator_air_temperature_type_for_curve_objects: "WetBulbTemperature", heating_capacity_function_of_temperature_curve_name: "HPWH-Htg-Cap-fT",
         heating_cop_function_of_temperature_curve_name: "HPWH-Htg-COP-fT", part_load_fraction_correlation_curve_name: "HPWH-COP-fPLR",
       });
-      if (coil && hpRec) markRecord(coil, ["rated_heating_capacity", "rated_cop", "rated_evaporator_inlet_air_dry_bulb_temperature", "rated_evaporator_inlet_air_wet_bulb_temperature", "rated_condenser_water_temperature", "rated_evaporator_air_flow_rate"].filter((k) => typeof (h.fields as Record<string, unknown>)[k] !== "number"));
+      if (coil && hpRec) markRecord(coil, ["rated_heating_capacity", "rated_cop", "rated_evaporator_inlet_air_dry_bulb_temperature", "rated_evaporator_inlet_air_wet_bulb_temperature", "rated_condenser_water_temperature", ...(hpRec.airCfm ? ["rated_evaporator_air_flow_rate"] : [])].filter((k) => typeof (h.fields as Record<string, unknown>)[k] !== "number"));
       push(coil, "Coil:WaterHeating:AirToWaterHeatPump:Wrapped");
       // THE HEAT IT TAKES FROM THE ROOM (user, 2026-10-07: the peak graph showed no heat pump water heater in the Garage): the evaporator's
       // sensible cooling of the zone air, every time step — the engine's Zone Component Load Summary counts zone equipment as no load
@@ -200,7 +206,10 @@ export function writeDhw(c: PlumbCompiled, schema: EpSchema | null, sys: Resolve
       push(fan, "Fan:OnOff");
       const hp = objectOf(schema, "WaterHeater:HeatPump:WrappedCondenser", id, undefined, {
         dead_band_temperature_difference: DHW_EXAMPLE.hpwh.deadbandC, condenser_bottom_location: DHW_EXAMPLE.hpwh.condBottomM, condenser_top_location: DHW_EXAMPLE.hpwh.condTopM,
-        evaporator_air_flow_rate: hpRec?.airCfm ? Number((hpRec.airCfm * 0.00047194745).toFixed(6)) : "autocalculate", inlet_air_configuration: "ZoneAirOnly", air_inlet_node_name: nIn, air_outlet_node_name: nOut,
+        // the operating air: the engine's own (5.035E-5 m3/s per W of the rated output, WaterThermalTanks.cc), its fan cycled at the heat pump's
+        // part-load ratio. The maker's 324 cfm written here (until 2026-12-04) was 9.0E-5 m3/s per W of the Accelera's 1,700 W, past the coil's
+        // operating range (DXCoils.cc 2.684E-5–8.056E-5) — a warning on every running step, ~41,000 a year
+        evaporator_air_flow_rate: "autocalculate", inlet_air_configuration: "ZoneAirOnly", air_inlet_node_name: nIn, air_outlet_node_name: nOut,
         tank_object_type: "WaterHeater:Stratified", dx_coil_object_type: "Coil:WaterHeating:AirToWaterHeatPump:Wrapped",
         minimum_inlet_air_temperature_for_compressor_operation: num(f, "minimum_inlet_air_temperature_for_compressor_operation") ?? DHW_EXAMPLE.hpwh.minInletC,
         maximum_inlet_air_temperature_for_compressor_operation: DHW_EXAMPLE.hpwh.maxInletC, compressor_location: "Zone",
