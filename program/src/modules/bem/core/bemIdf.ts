@@ -1161,8 +1161,12 @@ export function writeIdf(
     const kn = kivaName(f);
     const made = kivaMade.get(kn);
     if (made) return made;
-    // the settings once, stated: the engine's soil, a zero-flux deep boundary 15 m down (its autocalculation put it 1.2 m down, above the insulation)
-    if (!kivaMade.size) obj("Foundation:Kiva:Settings", "", "", "", "", "", "", "", "ZeroFlux", "15", "", "", "Hourly");
+    // the settings once: the engine's soil and THE ENGINE'S OWN DEEP GROUND (the user's ruling, 2026-12-04): Autoselect with the depth left to
+    // it — a fixed temperature, the weather file's annual mean dry-bulb, at the water table the site's elevation implies (0.1022 × elevation,
+    // never less than 1 m below the lowest foundation element; HeatBalanceKivaManager.cc). A zero-flux boundary 15 m down (stated here
+    // 2026-09-08 → 2026-12-04) left the ground under the house no cool sink: on the user's house the Basement slab took +415 W from the ground
+    // through the summer, 2,770 kWh of the Basement's year of cooling; under Autoselect 1,196 kWh, the slab giving heat to the ground
+    if (!kivaMade.size) obj("Foundation:Kiva:Settings", "", "", "", "", "", "", "", "Autoselect", "", "", "", "Hourly");
     const named = name(kn);
     kivaMade.set(kn, named);
     // THE EDGE STRIP AS INTERIOR HORIZONTAL INSULATION (2026-10-10): right under the slab (depth 0 from the slab's bottom), the distance in
