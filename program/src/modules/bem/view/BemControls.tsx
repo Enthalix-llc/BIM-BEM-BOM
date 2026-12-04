@@ -7,7 +7,8 @@
 // SYSTEMS sheet (its units, their zones, their ERVs); nothing here edits the sheet. The first approach is ERV ROUTING (controls.ts).
 import { useMemo, useState } from "react";
 import type { BemLedger, HvacRuling } from "../core/bemDb.js";
-import { CONTROL_KINDS, resolveControls, newApproachId, equalShares, type ControlsRuling, type ControlApproach, type ControlKind, type ErvRouting } from "../core/controls.js";
+import { CONTROL_KINDS, resolveControls, newApproachId, equalShares, windowOpensByName, windowTypeOf, NATVENT_EXAMPLE, type ControlsRuling, type ControlApproach, type ControlKind, type ErvRouting, type NaturalVentilation } from "../core/controls.js";
+import { compiledZones } from "../core/assembly.js";
 import { Step, NumInput, srcClass } from "./bemUi.js";
 
 const EMPTY: ControlsRuling = { approaches: [] };
@@ -22,15 +23,29 @@ export function controlsPending(stage: ControlsRuling, applied: ControlsRuling |
   return n;
 }
 
-export function BemControls(p: { ledger: BemLedger | null; stage: ControlsRuling; onStage: (c: ControlsRuling) => void; onApply: () => void; onRevert: () => void; busy: boolean; sheetStaged: boolean }): React.ReactElement {
+/** an exterior window as the model places it: its name (the file's type and id) and the room it opens from */
+export interface ControlWindow { name: string; room: string | null }
+
+export function BemControls(p: { ledger: BemLedger | null; stage: ControlsRuling; onStage: (c: ControlsRuling) => void; onApply: () => void; onRevert: () => void; busy: boolean; sheetStaged: boolean; imperial: boolean; windows: ControlWindow[] }): React.ReactElement {
   const applied = p.ledger?.controls ?? EMPTY;
   const pending = controlsPending(p.stage, applied);
   const read = useMemo(() => resolveControls(p.stage, p.ledger?.systems), [p.stage, p.ledger?.systems]);
   const units: HvacRuling[] = (p.ledger?.systems?.hvac ?? []).filter((h) => !!h.wired);
   const [kind, setKind] = useState<ControlKind>("erv-routing");
   const put = (a: ControlApproach): void => p.onStage({ approaches: p.stage.approaches.map((x) => (x.id === a.id ? a : x)) });
+  // the windows by zone of the SAVED sheet: each room's Zone card (its name rule, compiledZones), else the room itself
+  const roomZone = useMemo(() => { const asm = p.ledger?.systems?.assembly; return asm ? compiledZones(asm, [...new Set(p.windows.map((w) => w.room).filter((r): r is string => !!r))]).roomZone : {}; }, [p.ledger?.systems?.assembly, p.windows]);
   const add = (): void => {
     const id = newApproachId(p.stage, kind);
+    if (kind === "natural-ventilation") {
+      // the first unit under SetPoint control, else the first; the control room its first zone with a thermostat; no opening fraction
+      // (the user's ruling: typed, no default)
+      const unit = units.find((h) => h.wired?.control === "SetPoint") ?? units[0];
+      const zs = unit?.wired ? unit.wired.terminals.map((t) => t.zone).filter((z) => !(unit.wired!.uncontrolled ?? []).includes(z)) : [];
+      const a: NaturalVentilation = { id, kind: "natural-ventilation", label: "Natural ventilation", unit: unit?.id ?? "", controlZone: zs[0] ?? "", openFraction: null, inForce: true };
+      p.onStage({ approaches: [...p.stage.approaches, a] });
+      return;
+    }
     // the first unit with an ERV under SetPoint control, else the first with an ERV — the rooms left for the user to name
     const unit = units.find((h) => h.wired?.oa && h.wired.control === "SetPoint") ?? units.find((h) => h.wired?.oa) ?? units[0];
     const a: ErvRouting = { id, kind: "erv-routing", label: "ERV routing", unit: unit?.id ?? "", rooms: [], inForce: true };
@@ -53,6 +68,7 @@ export function BemControls(p: { ledger: BemLedger | null; stage: ControlsRuling
               </div>
               <div className="muted">{CONTROL_KINDS.find((k) => k.kind === a.kind)?.sub}</div>
               {a.kind === "erv-routing" && <ErvRoutingCard a={a} units={units} onChange={put} />}
+              {a.kind === "natural-ventilation" && <NaturalVentCard a={a} units={units} onChange={put} imperial={p.imperial} windows={p.windows} roomZone={roomZone} />}
               {why.length > 0 && <div className="src-warn">{a.inForce ? "not written" : "would not be written"}: {why.join(" · ")}</div>}
               {!why.length && a.inForce && note && <div className={srcClass("user")}>writes: {note}</div>}
               {!a.inForce && !why.length && <div className="muted">not in force — written nowhere</div>}
@@ -101,6 +117,52 @@ function ErvRoutingCard(p: { a: ErvRouting; units: HvacRuling[]; onChange: (a: E
         </div>
       ))}
       {a.rooms.length > 1 && <button className="chip" onClick={() => setRooms(equalShares(a.rooms.map((r) => r.zone)))} title="equal shares — the house's return grilles are one product, the file states no size">equal shares</button>}
+    </div>
+  );
+}
+
+/** NATURAL VENTILATION (the user's rulings, 2026-12-04): the unit the windows switch off, the room whose thermostat decides, the opening
+ *  fraction (typed — no default), the outdoor range (blank: the engine example's minimum, the control room's cooling setpoint), rain, the
+ *  manager's least times (blank: 0, the engine's), and the window types in the unit's zones — each opens by its name, or as ruled here */
+function NaturalVentCard(p: { a: NaturalVentilation; units: HvacRuling[]; onChange: (a: NaturalVentilation) => void; imperial: boolean; windows: ControlWindow[]; roomZone: Record<string, string> }): React.ReactElement {
+  const { a } = p;
+  const unit = p.units.find((h) => h.id === a.unit);
+  const zones = unit?.wired?.terminals.map((t) => t.zone) ?? [];
+  const controlled = zones.filter((z) => !(unit?.wired?.uncontrolled ?? []).includes(z));
+  const F = p.imperial ? "°F" : "°C";
+  const tIn = (c: number | null | undefined): number | null => (c === null || c === undefined ? null : Number((p.imperial ? c * 9 / 5 + 32 : c).toFixed(1)));
+  const tOut = (v: number | null): number | null => (v === null ? null : p.imperial ? Number(((v - 32) * 5 / 9).toFixed(3)) : v);
+  // the window types in the unit's zones, counted
+  const zs = new Set(zones);
+  const types = new Map<string, number>();
+  for (const w of p.windows) { const z = w.room ? p.roomZone[w.room] ?? w.room : null; if (z && zs.has(z)) types.set(windowTypeOf(w.name), (types.get(windowTypeOf(w.name)) ?? 0) + 1); }
+  const opensOf = (t: string): boolean => a.operable?.[t] ?? windowOpensByName(t);
+  const nOpen = [...types].reduce((n, [t, c]) => n + (opensOf(t) ? c : 0), 0);
+  const setOp = (t: string, on: boolean): void => { const o = { ...(a.operable ?? {}) }; if (on === windowOpensByName(t)) delete o[t]; else o[t] = on; p.onChange({ ...a, operable: Object.keys(o).length ? o : undefined }); };
+  const num = (k: "minHvacMinutes" | "minVentMinutes", v: number | null): void => p.onChange({ ...a, [k]: v });
+  return (
+    <div className="ctlBody">
+      <label>unit <select value={a.unit} onChange={(e) => p.onChange({ ...a, unit: e.target.value, controlZone: "" })} title="the heat pump switched off while the windows are open">
+        {!unit && <option value={a.unit}>{a.unit || "—"}</option>}
+        {p.units.map((h) => <option key={h.id} value={h.id}>{h.id}{h.wired?.control ? ` · ${h.wired.control} control` : ""}</option>)}
+      </select></label>
+      <label>control room <select value={a.controlZone} onChange={(e) => p.onChange({ ...a, controlZone: e.target.value })} title="the zone whose thermostat says when the windows may open: while it floats between its heating and cooling setpoints (EnergyPlus's temperature mode)">
+        {!controlled.includes(a.controlZone) && <option value={a.controlZone}>{a.controlZone || "—"}</option>}
+        {controlled.map((z) => <option key={z} value={z}>{z}</option>)}
+      </select></label>
+      <div className="ctlRoom"><span>opening fraction</span><span><NumInput className={srcClass(a.openFraction === null ? "code-default" : "user")} value={a.openFraction === null ? null : Number((a.openFraction * 100).toFixed(1))} placeholder="type it" digits={1} min={0} max={100}
+        onValue={(v) => p.onChange({ ...a, openFraction: v === null ? null : v / 100 })} title="how much of each window that opens is open — no source states it for these windows, so it is yours to type" /> %</span></div>
+      <div className="ctlRoom"><span>outdoor from</span><span><NumInput className={srcClass(a.outdoorMinC === null || a.outdoorMinC === undefined ? "dataset" : "user")} value={tIn(a.outdoorMinC)} placeholder={String(tIn(NATVENT_EXAMPLE.outdoorMinC))} digits={1}
+        onValue={(v) => p.onChange({ ...a, outdoorMinC: tOut(v) })} title={`below this outdoor temperature the windows stay shut — blank: ${tIn(NATVENT_EXAMPLE.outdoorMinC)} ${F}, ${NATVENT_EXAMPLE.cite}`} /> to <NumInput className={srcClass(a.outdoorMaxC === null || a.outdoorMaxC === undefined ? "code-default" : "user")} value={tIn(a.outdoorMaxC)} placeholder={`${a.controlZone || "the room"}'s cooling setpoint`} digits={1}
+        onValue={(v) => p.onChange({ ...a, outdoorMaxC: tOut(v) })} title="above this outdoor temperature the windows stay shut — blank: the control room's cooling setpoint (ZONES)" /> {F}</span></div>
+      <label title="closes the windows while the weather file marks rain (the engine's default)"><input type="checkbox" checked={a.rain ?? NATVENT_EXAMPLE.rain} onChange={(e) => p.onChange({ ...a, rain: e.target.checked })} /> close in rain</label>
+      <div className="ctlRoom"><span>least time open / running</span><span><NumInput value={a.minVentMinutes ?? null} placeholder="0" digits={0} min={0} onValue={(v) => num("minVentMinutes", v)} title="once open, the windows stay open at least this long — blank: 0, the engine's default" /> / <NumInput value={a.minHvacMinutes ?? null} placeholder="0" digits={0} min={0} onValue={(v) => num("minHvacMinutes", v)} title="once back on, the heat pump runs at least this long — blank: 0, the engine's default" /> min</span></div>
+      <div className="muted">each opening closes when it is not {p.imperial ? "1.8 °F" : "1 °C"} cooler outside than inside or the room falls to its heating setpoint ({NATVENT_EXAMPLE.cite}) · while the windows are open the ERV keeps running</div>
+      <div className="muted">windows in {zones.join(" · ") || "the unit's zones"}: {nOpen} open of {[...types.values()].reduce((x, y) => x + y, 0)}</div>
+      {[...types].sort((x, y) => x[0].localeCompare(y[0])).map(([t, c]) => (
+        <div key={t} className="ctlRoom"><label title={a.operable?.[t] !== undefined ? "your ruling — the name rule says otherwise" : "read from the window's type name"}>
+          <input type="checkbox" checked={opensOf(t)} onChange={(e) => setOp(t, e.target.checked)} /> <span className={a.operable?.[t] !== undefined ? srcClass("user") : ""}>{t}</span></label><span className="muted">{c}</span></div>
+      ))}
     </div>
   );
 }

@@ -9,7 +9,7 @@
 // file's word, a code default the census names, or the user's ruling from
 // the BEM ledger — and the same function builds it for the gate and the app.
 
-import { resolveControls } from "./controls.js";
+import { resolveControls, windowOpens } from "./controls.js";
 import { groundMethodOf } from "./groundCoupling.js";
 import { infilRulingOf } from "./infiltration.js";
 import { resolvePv, resolvePvSheet, isPvPanel, type PvRulingIn } from "./pvArrays.js";
@@ -385,6 +385,21 @@ export function buildModel(rawInput: BemInput, ledger: BemLedger | null, weather
   // by the ZONES ledger, else by its name; local exhaust waits on the SCHEDULES ventilation role
   // THE CONTROLS TAB (2026-11-30): the approaches read against the saved sheet; one that cannot be written is named, never dropped
   const ctl = resolveControls(ledger?.controls, ledger?.systems);
+  // NATURAL VENTILATION NEEDS A WINDOW THAT OPENS (2026-12-04): the openings each zone of the unit holds in its exterior walls, by the
+  // window's own name (or the type ruled on the card) — a unit with none in any of its zones is refused by name before anything is
+  // generated, since its vote program would watch a manager that is never written; and the engine closes every ZoneMixing in the
+  // loop's zones while the windows are closed (SystemAvailabilityManager.cc), so transfer air into those zones refuses the approach
+  const natVent: NonNullable<IdfModel["naturalVent"]> = [];
+  for (const [unit, nv] of [...ctl.natVents]) {
+    const zs = new Set(nv.zones);
+    let n = 0;
+    for (const f of input.faces) if (f.category === "exteriorWall" && f.space && zs.has(f.space)) for (const op of f.openings ?? []) if (op.kind === "window" && windowOpens(nv, op.name)) n++;
+    const mixed = transfers.mixing.filter((m) => zs.has(m.zone)).map((m) => m.name);
+    const why = [...(n ? [] : [`no window that opens in ${nv.zones.join(" · ")} — no casement, awning, hung, sliding or hopper window by name; rule a window type as opening on the card`]),
+      ...(mixed.length ? [`transfer air into these zones (${mixed.join(" · ")}) — the engine closes every ZoneMixing in the unit's zones while the windows are closed, so natural ventilation and the transfer air cannot both be written`] : [])];
+    if (why.length) { ctl.natVents.delete(unit); ctl.notes.delete(nv.approach); ctl.refused.set(nv.approach, why); continue; }
+    natVent.push({ ...nv, unit, loopName: `${unit} Air Loop` });
+  }
   const sys = resolveSystems(ledger?.systems, input, { schema, datasets: library?.objects ?? [], conditioned: (z) => ledger?.zones?.[z]?.conditioned ?? isConditioned(z), ventilationScheduled: sched.map.has("ventilation"), bedroomMarks: bedroomMarksOf(ledger?.gains),
     zoneFloorM2: gains.rooms.reduce((m, r) => m.set(r.zone, (m.get(r.zone) ?? 0) + r.floorM2), new Map<string, number>()), controls: ctl });
   for (const a of ledger?.controls?.approaches ?? []) {
@@ -560,7 +575,7 @@ export function buildModel(rawInput: BemInput, ledger: BemLedger | null, weather
   const checks = modelChecks({ drawn, nodes: ledger?.systems?.assembly?.nodes ?? [], sys, gains, conditioned: (z) => ledger?.zones?.[z]?.conditioned ?? isConditioned(z), plumbing: dhw, approvals: ledger?.sideApprovals, unserved: ledger?.unserved, pv: elecSheet ? { refused: pv?.refused ?? [], arrays: elecSheet.arrayCards } : null,
     unresolved: [{ where: "ZONES", items: unresolvedZones }, { where: "CONSTRUCTIONS", items: cons.unresolved }, { where: "SCHEDULES", items: sched.unresolved },
       { where: "SYSTEMS", items: sys.unresolved.filter((x) => !x.startsWith("PLUMBING: ")) }, { where: "ZONES › gains", items: gains.unresolved }, { where: "ZONES › transfer air", items: transfers.unresolved }] });
-  return { checks, model: { ...base, climateZone: countyZone?.zone || undefined, energyCode: codeId, zones, ...(ledger?.unserved && Object.keys(ledger.unserved).length ? { unserved: Object.fromEntries(Object.entries(ledger.unserved).map(([z, u]) => [z, u.choice])) } : {}), site, constructions: cons.map, ...(doorGlass.size ? { doorGlass } : {}), ...(vegetated.size ? { vegetated } : {}), ground: ledger?.ground, schedules: sched.map, holidays: projectHolidayDays(ledger).length ? projectHolidayDays(ledger) : undefined, systems: sys, systemSchedules, gains, ...(transfers.mixing.length ? { transfers: transfers.mixing } : {}), shading: input.siteElements, pv, voidRulings, ...(tariff?.card.charges ? { tariff } : {}), ...(meters.length ? { meters } : {}) }, input, settings, unresolvedZones, unresolvedConstructions: cons.unresolved, unresolvedSchedules: sched.unresolved, unresolvedSystems: sys.unresolved, unresolvedGains: [...gains.unresolved, ...transfers.unresolved] };
+  return { checks, model: { ...base, climateZone: countyZone?.zone || undefined, energyCode: codeId, zones, ...(ledger?.unserved && Object.keys(ledger.unserved).length ? { unserved: Object.fromEntries(Object.entries(ledger.unserved).map(([z, u]) => [z, u.choice])) } : {}), site, constructions: cons.map, ...(doorGlass.size ? { doorGlass } : {}), ...(vegetated.size ? { vegetated } : {}), ground: ledger?.ground, schedules: sched.map, holidays: projectHolidayDays(ledger).length ? projectHolidayDays(ledger) : undefined, systems: sys, systemSchedules, gains, ...(transfers.mixing.length ? { transfers: transfers.mixing } : {}), ...(natVent.length ? { naturalVent: natVent } : {}), shading: input.siteElements, pv, voidRulings, ...(tariff?.card.charges ? { tariff } : {}), ...(meters.length ? { meters } : {}) }, input, settings, unresolvedZones, unresolvedConstructions: cons.unresolved, unresolvedSchedules: sched.unresolved, unresolvedSystems: sys.unresolved, unresolvedGains: [...gains.unresolved, ...transfers.unresolved] };
 }
 
 /** the model the user asked for (2026-09-03): the 2018 IRC climate-zone-4

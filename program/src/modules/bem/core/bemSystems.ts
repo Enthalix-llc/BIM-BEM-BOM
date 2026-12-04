@@ -470,6 +470,9 @@ export function resolveSystems(r: SystemsRuling | undefined, input: BemInput, op
         const qCfmH = 0.03 * cfaM2 * FT2 + 7.5 * (bedroomsByName + 1), perArea = (qCfmH * CFM) / Math.max(cfaM2, 1e-9);
         A.oa = { ...A.oa, perAreaM3sM2: Number(perArea.toPrecision(6)), citation: `Qtot = 0.03 cfm/ft² × ${(cfaM2 * FT2).toFixed(0)} ft² + 7.5 cfm × (${bedroomsByName} bedrooms + 1) = ${qCfmH.toFixed(1)} cfm over ${cfaM2.toFixed(1)} m² — ANSI/RESNET/ICC 301-2022 (ASHRAE 62.2), per floor area on the zones the unit serves` };
       }
+      // NATURAL VENTILATION IN FORCE (the CONTROLS tab, 2026-12-04): the vote program must keep the unit off while the windows are open
+      const nv = opts.controls?.natVents.get(h.id);
+      if (nv) A.naturalVent = { approach: nv.approach };
       // THE LOOP ΔT (2026-10-08): the coils' water sized by the pump card's ΔT and the loop's fluid — each speed's reference flow
       const sizing = h.wired?.loop ? loopSizing.get(h.wired.loop) : undefined;
       const recKey = recordKeyOf(h);

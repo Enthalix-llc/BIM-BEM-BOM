@@ -5686,7 +5686,8 @@ export function App(): React.ReactElement {
               <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)} title={t.title}>{t.label}</button>
             ))}
           </div>
-          {tab === "bem-controls" && <BemControls ledger={bemLedger} stage={ctlStage} onStage={setCtlStage} onApply={() => { void applyControls(); }} onRevert={() => setCtlStage(bemLedger?.controls ?? { approaches: [] })} busy={bemBusy} sheetStaged={diagramDiff(sysStage, bemLedger?.systems).pending > 0} />}
+          {tab === "bem-controls" && <BemControls ledger={bemLedger} stage={ctlStage} onStage={setCtlStage} onApply={() => { void applyControls(); }} onRevert={() => setCtlStage(bemLedger?.controls ?? { approaches: [] })} busy={bemBusy} sheetStaged={diagramDiff(sysStage, bemLedger?.systems).pending > 0}
+            imperial={imperial} windows={placedRef.current.filter((o) => o.kind === "window" && o.isExternal !== false).map((o) => { const r = idfRowsRef.current.find((x) => x.id === o.surfaceId); return { name: o.name, room: r?.spaceIfc ?? r?.space ?? null }; })} />}
           {tab === "bem-systems" && (
             // the disciplines as sub-tabs of SYSTEMS (user, 2026-09-10): MECHANICAL is the assembly sheet; the others come with their slices
             <div className="subTabs">

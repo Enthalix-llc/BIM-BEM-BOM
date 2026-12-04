@@ -36,6 +36,7 @@ import type { PlacedOpening } from "../../../core/placeOpenings.js";
 import { envelopeOpenings, roofShadePolys, type OpeningAccount } from "./envelopeOpenings.js";
 import { isVoidZone } from "../../../core/zones.js";
 import type { ZoneMixingOut } from "./transferAir.js";
+import { windowOpens, windowTypeOf, NATVENT_EXAMPLE } from "./controls.js";
 import type { ResolvedGains } from "./bemGains.js";
 import { codeFor, type IeccRow, type IeccTable, energyCodeGap } from "./energyCodes.js";
 import { isTree, isDeciduous, DECIDUOUS_TRANSMITTANCE, LEAF_ON_TRANSMITTANCE } from "../../../core/shadingSchedule.js";
@@ -172,6 +173,8 @@ export interface IdfWriteReport {
    *  window and door in an exterior wall or roof, the file's rectangle, what the model carries, and every square metre
    *  that is not written with its reason — envelopeOpenings.ts */
   openingAccounts: OpeningAccount[];
+  /** NATURAL VENTILATION as written (2026-12-04): per approach, the windows that open, their open area, the outdoor maximum used */
+  naturalVent?: Array<{ approach: string; unit: string; windows: number; openM2: number; byType: Record<string, number>; outdoorMaxC: number | null; written: boolean; why: string }>;
   /** subsurfaces with an edge ON their base's outline: an opening the carve
    *  cut through, half in each cell. Emitted; the engine's CHKSBS warns. */
   holesOnBaseEdge: number;
@@ -468,6 +471,9 @@ export interface IdfModel {
   /** A HEATED-KIND ZONE NO SYSTEM SERVES (2026-11-20), as the user chose on RUN: "float" = unconditioned, inside the envelope,
    *  its loads passing to its neighbours; "conditioned" or unset = the ideal-loads default */
   unserved?: Record<string, "conditioned" | "float">;
+  /** NATURAL VENTILATION (the CONTROLS tab, 2026-12-04): per unit, the hybrid ventilation manager on its loop and the openings of the
+   *  windows that open in its zones (controls.ts) */
+  naturalVent?: Array<import("./controls.js").NatVent & { unit: string; loopName: string }>;
   /** unset = the code defaults the writer always used */
   site?: IdfSiteSettings;
   /** the RULED types' constructions, by type id (2026-09-08); a type absent here takes the code default */
@@ -616,6 +622,7 @@ export function writeIdf(
   const obj = (type: string, ...fields: Array<string | number>): void => {
     L.push(`${type},\n` + fields.map((f) => `    ${f}`).join(",\n") + ";\n");
   };
+  const fmtNum = (x: number): string => String(Number(x.toFixed(4)));
 
   // ── the building's grid against the file's true north. TrueNorth is the
   //    direction of true north in the project's (x, y); EnergyPlus wants the
@@ -1060,6 +1067,8 @@ export function writeIdf(
     return ep;
   };
 
+  // the exterior windows as written, kept for NATURAL VENTILATION (2026-12-04): each its zone, area, outward normal and the window's name
+  const writtenWindows: Array<{ name: string; zone: string; space: string; areaM2: number; nOut: V3; element: string }> = [];
   // ── surfaces. Names: <GlobalId>-<segment>.<cell>~<zone>, the segment being
   //    the element's plane in a stable order (the inspectors' convention),
   //    the cell its ordinal on that plane.
@@ -1372,6 +1381,7 @@ export function writeIdf(
           obj("FenestrationSurface:Detailed", wn, kind, cons, sn, "", "autocalculate", rc ? frameOf(rc) : "", "1",
             hr.length, vertsOf(hr).trimStart());
           report.subsurfaces.push({ name: wn, base: sn, kind, holeIndex: k, construction: cons, constructionSource: consSource.get(cons) ?? "code-default", elementId: op?.elementId ?? null, codeConstruction: subCode });
+          if (kind === "Window" && !sky && op) writtenWindows.push({ name: wn, zone: s.zone, space: spaceEpOf(s.zone, s.ifc), areaM2: Math.hypot(...newell(hr)) / 2, nOut: s.nOut, element: op.name || (elements.get(op.elementId)?.name ?? "") });
         } else {
           // an opening in a partition: a door on both copies, each naming the other
           const dn = name(`${sn}:d${k + 1}`);
@@ -1424,8 +1434,53 @@ export function writeIdf(
         obj("FenestrationSurface:Detailed", wn, kind, cons, sn, "", "autocalculate", rc ? frameOf(rc) : "", "1",
           hr.length, vertsOf(hr).trimStart());
         report.subsurfaces.push({ name: wn, base: sn, kind, holeIndex: k, construction: cons, constructionSource: consSource.get(cons) ?? "code-default", elementId: op.elementId, codeConstruction: subCode, areaM2: pc.areaM2 });
+        if (kind === "Window" && !sky) writtenWindows.push({ name: wn, zone: s.zone, space: spaceEpOf(s.zone, s.ifc), areaM2: pc.areaM2, nOut: s.nOut, element: op.name || (elements.get(op.elementId)?.name ?? "") });
       });
     }
+  }
+  // ── NATURAL VENTILATION (the CONTROLS tab, the user's rulings of 2026-12-04): per unit, EnergyPlus's AvailabilityManager:HybridVentilation
+  //    on its loop in TEMPERATURE mode (mode 1: open while the outdoor dry-bulb is between the two limits and the control zone floats
+  //    between its setpoints — SystemAvailabilityManager.cc; open forces the loop off) and, for every exterior window that opens in its
+  //    zones, a ZoneVentilation:WindandStackOpenArea: the window's area × the typed opening fraction, the wind's effectiveness the
+  //    engine's own (autocalculated from the window's outward azimuth from true north — 0.55 head-on, 0.3 behind), the stack's height
+  //    and the indoor-minus-outdoor difference below which it closes the engine example's (VentilationSimpleTest.idf), closed below the
+  //    room's heating setpoint. A Simple Airflow Control Type schedule at 0 lets each opening keep its own limits while the manager is
+  //    open — without it the openings ignore the manager. The two enthalpy limits are not read in temperature mode; the engine refuses
+  //    them unordered, so the example's are written. The minimum outdoor-air schedule is read in mode 4 alone but the engine requires it
+  //    in every mode (GetHybridVentilationInputs: "cannot be empty" — measured on the house, 2026-12-04), so a constant 0 is stated. The
+  //    manager's ventilation object is read only under the GLOBAL simple control and this writes individual, so it is left blank; the
+  //    engine then warns once that no Airflow Network is there (naming an opening did not quiet it — measured, any case). Each opening
+  //    is written on the SPACE of the room that holds its window
+  report.naturalVent = [];
+  for (const nv of model.naturalVent ?? []) {
+    const zs = new Set(nv.zones), opens = writtenWindows.filter((w) => zs.has(w.zone) && windowOpens(nv, w.element));
+    const typeCount: Record<string, number> = {};
+    for (const w of opens) typeCount[windowTypeOf(w.element)] = (typeCount[windowTypeOf(w.element)] ?? 0) + 1;
+    const ctlEp = zoneEp.get(nv.controlZone);
+    if (!opens.length || !ctlEp) { report.naturalVent.push({ approach: nv.approach, unit: nv.unit, windows: 0, openM2: 0, byType: {}, outdoorMaxC: null, written: false, why: !ctlEp ? `${nv.controlZone} is not a zone of the model` : "no exterior window that opens was written in its zones" }); continue; }
+    const hiC = nv.outdoorMaxC ?? coolOf(nv.controlZone);
+    const tl = name(`${nv.unit} hybrid ventilation mode limits`), mode = name(`${nv.unit} hybrid ventilation mode`), tl2 = name(`${nv.unit} hybrid simple control limits`), simple = name(`${nv.unit} hybrid simple control`), minOa = name(`${nv.unit} hybrid minimum outdoor air`);
+    obj("ScheduleTypeLimits", tl, "0", "7", "Discrete");
+    obj("Schedule:Constant", mode, tl, "1");
+    obj("ScheduleTypeLimits", tl2, "0", "1", "Discrete");
+    obj("Schedule:Constant", simple, tl2, "0");
+    obj("Schedule:Constant", minOa, tl2, "0");
+    const ops = opens.map((w) => ({ w, name: name(`${w.name} opening`) }));
+    const mgr = name(`${nv.unit} natural ventilation`);
+    obj("AvailabilityManager:HybridVentilation", mgr, nv.loopName, ctlEp, mode, nv.rain ? "Yes" : "No", String(NATVENT_EXAMPLE.maxWindMs),
+      fmtNum(nv.outdoorMinC), fmtNum(hiC), String(NATVENT_EXAMPLE.minEnthalpyJkg), String(NATVENT_EXAMPLE.maxEnthalpyJkg), "", "", minOa, "", "", simple, "",
+      fmtNum(nv.minHvacMinutes), fmtNum(nv.minVentMinutes));
+    obj("Output:Variable", nv.loopName, "Availability Manager Hybrid Ventilation Control Status", "Hourly");
+    let openM2 = 0;
+    for (const { w, name: opName } of ops) {
+      const q = toEp(w.nOut);
+      const azimuth = (((Math.atan2(q[0], q[1]) * 180) / Math.PI + northAxis) % 360 + 360) % 360;
+      const a = w.areaM2 * nv.openFraction;
+      openM2 += a;
+      obj("ZoneVentilation:WindandStackOpenArea", opName, w.space, fmtNum(a), "", "Autocalculate", azimuth.toFixed(1),
+        String(NATVENT_EXAMPLE.heightDifferenceM), "Autocalculate", heats(w.zone) ? fmtNum(heatOf(w.zone)) : "", "", "", "", String(NATVENT_EXAMPLE.deltaTK));
+    }
+    report.naturalVent.push({ approach: nv.approach, unit: nv.unit, windows: opens.length, openM2, byType: typeCount, outdoorMaxC: hiC, written: true, why: "" });
   }
   // ── the air and the equipment: ideal loads at the code's thermostat
   //    thermostat in every conditioned zone; the IRC leakage limit as a

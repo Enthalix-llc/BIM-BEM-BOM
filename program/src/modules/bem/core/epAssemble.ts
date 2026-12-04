@@ -943,6 +943,16 @@ export function setPointControl(schema: EpSchema, A: GenAirLoop, id: string, loo
   out.push(rawObject("EnergyManagementSystem:GlobalVariable", `${id} arbiter`, [["erl_variable_name_1", mode, code], ["erl_variable_name_2", last, code]]));
   const prog = `${erl}_changeover`;   // an EMS program's NAME is an Erl identifier too — the engine refuses a space or a hyphen in it (measured 2026-09-13)
   const lines = arbiterLines(erl, zones.length, A.changeover ?? "ZonePriority", coolAct, heatAct, mode, last, availAct, `${erl}_On`);
+  // NATURAL VENTILATION (the CONTROLS tab, 2026-12-04): the hybrid ventilation manager forces the loop off while its windows are open
+  // (SystemAvailabilityManager.cc), but this program's availability actuator writes over the manager's ForceOff — so the program reads
+  // the manager's own status (0 no action · 1 open · 2 closed, SystemAvailabilityManager.hh VentCtrlStatus) and, while it is open,
+  // holds the unit off, idle, both coils released; the running flag 0 sends a routed ERV to the return-air rooms (the user's ruling:
+  // the ERV keeps running while the windows are open)
+  if (A.naturalVent) {
+    const hyb = `${erl}_Hybrid`;
+    out.push(rawObject("EnergyManagementSystem:Sensor", hyb, [["name", hyb, code], ["output_variable_or_output_meter_index_key_name", loopName, code], ["output_variable_or_output_meter_name", "Availability Manager Hybrid Ventilation Control Status", dataset]]));
+    lines.push(`IF ${hyb} == 1`, `SET ${coolAct} = Null`, `SET ${heatAct} = Null`, `SET ${availAct} = 1`, `SET ${erl}_On = 0`, `SET ${mode} = 0`, `ENDIF`);
+  }
   // ERV ROUTING (the CONTROLS tab, 2026-11-30): the vote's running flag switches the rooms' ERVs — 0 while the unit runs (its outdoor-air
   // path carries the ERV's air), the ERV card's own schedule while it is off (a constant actuated each time step; the engine has no
   // actuator on an ERV itself)

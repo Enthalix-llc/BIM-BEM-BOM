@@ -230,6 +230,10 @@ export interface WiredAirLoop {
     /** ERV ROUTING IN FORCE (the CONTROLS tab, 2026-11-30): the ERV's air through the unit's outdoor-air path while the unit runs,
      *  into the `zoneM3s` rooms (the return-air rooms) while it is off — switched by the unit's own vote (controls.ts) */
     switched?: boolean };
+  /** NATURAL VENTILATION IN FORCE (the CONTROLS tab, 2026-12-04): a hybrid ventilation manager on this unit's loop — the writer writes it
+   *  and the openings; the vote program (SetPoint control) keeps the unit off while the manager has the windows open (the EMS availability
+   *  actuator writes over the manager's ForceOff otherwise) */
+  naturalVent?: { approach: string };
 }
 /** a FLUID LOOP compiled from the sheet (2026-09-12): a water ring through a pump, its producers and its consumers, or an
  *  explicit PlantLoop / CondenserLoop card with them on its sides — written in full by the generator */
