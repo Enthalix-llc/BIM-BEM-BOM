@@ -59,6 +59,16 @@ export const NATVENT_EXAMPLE = {
   cite: "the engine's HybridVentilationControlGlobalSimple.idf (the manager) and VentilationSimpleTest.idf (the openings)",
 } as const;
 
+/** THE CARD'S DEFAULTS (the user's ruling, 2026-12-04, on the measurement): the outdoor minimum 65 °F and the least times 60 min open /
+ *  60 min running, in place of the engine example's 59 °F and the engine's 0. Measured on a copy of the user's house (HP-HOUSE, Great the
+ *  control room, 25 % open): with no least time the manager chatters at the bottom of the band — open whenever the control room touches
+ *  its heating setpoint, 59 °F air in with the unit held off — heating +398 kWh and 401 h of unmet heating; at 60 / 60 min and 65 °F
+ *  heating +16, cooling −67, total −84 kWh, unmet heating 96 h. A typed value wins; the approach itself is the user's to add and switch on */
+export const NATVENT_DEFAULT = {
+  outdoorMinC: Number(((65 - 32) / 1.8).toFixed(4)), minVentMinutes: 60, minHvacMinutes: 60,
+  cite: "the program's default, measured on a copy of the house 2026-12-04 (no least time: the windows chatter at the band's bottom edge)",
+} as const;
+
 /** A WINDOW THAT OPENS, read from the file's own type name (the glazedByName precedent): casement, awning, hung, slider, glider, hopper,
  *  tilt-turn open; fixed, direct glaze, picture, polygon units do not. A name that says neither does not open — said on the card */
 export function windowOpensByName(name: string | null | undefined): boolean {
@@ -139,14 +149,14 @@ export function resolveControls(controls: ControlsRuling | undefined, systems: S
       const f = a.openFraction;
       if (f === null || f === undefined) why.push("type the opening fraction — how much of each window that opens is open (no source states it for these windows)");
       else if (!(f > 0 && f <= 1)) why.push(`the opening fraction ${(f * 100).toFixed(0)} % is not above 0 and at most 100 %`);
-      const lo = a.outdoorMinC ?? NATVENT_EXAMPLE.outdoorMinC, hi = a.outdoorMaxC ?? null;
+      const lo = a.outdoorMinC ?? NATVENT_DEFAULT.outdoorMinC, hi = a.outdoorMaxC ?? null;
       if (hi !== null && !(lo < hi)) why.push(`the outdoor minimum ${lo.toFixed(1)} °C is not below the maximum ${hi.toFixed(1)} °C`);
       for (const [k, v] of [["the least time the heat pump runs", a.minHvacMinutes], ["the least time the windows stay open", a.minVentMinutes]] as const) if (v !== null && v !== undefined && !(v >= 0)) why.push(`${k} is below 0 minutes`);
       if (!why.length && a.inForce && h?.wired) {
         if (out.natVents.has(a.unit)) why.push(`${a.unit} already has natural ventilation from another approach in force`);
         else {
           const nv: NatVent = { approach: a.id, label: a.label || a.id, controlZone: a.controlZone, zones: h.wired.terminals.map((t) => t.zone), openFraction: f!, outdoorMinC: lo, outdoorMaxC: hi,
-            minHvacMinutes: a.minHvacMinutes ?? 0, minVentMinutes: a.minVentMinutes ?? 0, rain: a.rain ?? NATVENT_EXAMPLE.rain, operable: a.operable ?? {} };
+            minHvacMinutes: a.minHvacMinutes ?? NATVENT_DEFAULT.minHvacMinutes, minVentMinutes: a.minVentMinutes ?? NATVENT_DEFAULT.minVentMinutes, rain: a.rain ?? NATVENT_EXAMPLE.rain, operable: a.operable ?? {} };
           out.natVents.set(a.unit, nv);
           out.notes.set(a.id, `${a.unit} switched off and the windows that open in ${nv.zones.join(" · ")} opened to ${(f! * 100).toFixed(0)} % while the outdoor air is ${lo.toFixed(1)} °C to ${hi === null ? `${a.controlZone}'s cooling setpoint` : `${hi.toFixed(1)} °C`} and ${a.controlZone} floats between its setpoints${nv.rain ? ", closed in rain" : ""}${nv.minHvacMinutes || nv.minVentMinutes ? ` · held ${nv.minVentMinutes} min open / ${nv.minHvacMinutes} min running` : ""}`);
         }
